@@ -53,24 +53,6 @@ export function prepareDtrRows(payload: DtrPrintPayload): PreparedDtrRow[] {
   const { logs, users, user, disputes } = payload;
   return logs.map((s) => {
     const breakTimes = getBreakTimes(s.punches);
-    const isAbsent = s.status === 'ABSENT';
-    const hasClockIn = Boolean(s.firstIn && s.firstIn !== 'No Data' && s.firstIn !== '--');
-    const hasClockOut = Boolean(s.lastOut && s.lastOut !== 'No Data' && s.lastOut !== '--');
-    const hasBreakOut = Boolean(
-      breakTimes.breakOut && breakTimes.breakOut !== 'No Data' && breakTimes.breakOut !== '--'
-    );
-    const hasBreakIn = Boolean(
-      breakTimes.breakIn && breakTimes.breakIn !== 'No Data' && breakTimes.breakIn !== '--'
-    );
-
-    const missingPunches: string[] = [];
-    if (!isAbsent) {
-      if (!hasClockIn) missingPunches.push('Clock-In');
-      if (!hasBreakOut) missingPunches.push('Break-Out');
-      if (!hasBreakIn) missingPunches.push('Break-In');
-      if (!hasClockOut) missingPunches.push('Clock-Out');
-    }
-
     const clockInAdj = isFieldAdjusted(s, 'firstIn', disputes);
     const breakOutAdj = isFieldAdjusted(s, 'breakOut', disputes);
     const breakInAdj = isFieldAdjusted(s, 'breakIn', disputes);
@@ -80,6 +62,29 @@ export function prepareDtrRows(payload: DtrPrintPayload): PreparedDtrRow[] {
     const rawBreakOut = getAdjustedDisplayTime(s, 'breakOut', disputes) || s.breakOut;
     const rawBreakIn = getAdjustedDisplayTime(s, 'breakIn', disputes) || s.breakIn;
     const rawClockOut = getAdjustedDisplayTime(s, 'lastOut', disputes) || s.lastOut;
+
+    const isAbsent =
+      s.status === 'ABSENT' && !s.isAdjusted && !clockInAdj && !clockOutAdj && !rawClockIn && !rawClockOut;
+    const hasClockIn =
+      clockInAdj || Boolean(rawClockIn && rawClockIn !== 'No Data' && rawClockIn !== '--');
+    const hasClockOut =
+      clockOutAdj || Boolean(rawClockOut && rawClockOut !== 'No Data' && rawClockOut !== '--');
+    const hasBreakOut =
+      breakOutAdj ||
+      Boolean(rawBreakOut && rawBreakOut !== 'No Data' && rawBreakOut !== '--') ||
+      Boolean(breakTimes.breakOut && breakTimes.breakOut !== 'No Data' && breakTimes.breakOut !== '--');
+    const hasBreakIn =
+      breakInAdj ||
+      Boolean(rawBreakIn && rawBreakIn !== 'No Data' && rawBreakIn !== '--') ||
+      Boolean(breakTimes.breakIn && breakTimes.breakIn !== 'No Data' && breakTimes.breakIn !== '--');
+
+    const missingPunches: string[] = [];
+    if (!isAbsent) {
+      if (!hasClockIn) missingPunches.push('Clock-In');
+      if (!hasBreakOut) missingPunches.push('Break-Out');
+      if (!hasBreakIn) missingPunches.push('Break-In');
+      if (!hasClockOut) missingPunches.push('Clock-Out');
+    }
 
     const clockInStr = clockInAdj
       ? rawClockIn

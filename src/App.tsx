@@ -2161,21 +2161,67 @@ export default function App() {
     const newMovements: StockMovementEntry[] = [];
     const isFromMonitored = isMonitoredWarehouseBranch(transferInput.fromBranchCode);
 
-    (transferInput.items || []).forEach((line, lineIndex) => {
+    const findIssuingInventoryIdx = (
+      inventory: WarehouseInventoryItem[],
+      branchCode: string,
+      line: StockTransferLineItem
+    ): number => {
+      if (line.itemId) {
+        const byId = inventory.findIndex(
+          (i) => i.id === line.itemId && i.branchCode === branchCode
+        );
+        if (byId >= 0) return byId;
+      }
+
+      const descNorm = (line.description || '').trim().toLowerCase();
+      const batchNorm = (line.batchNo || '').trim().toLowerCase();
+      const codeNorm = (line.itemCode || '').trim();
+      const isLidOnly = descNorm.includes('lid only');
+
+      const byExactDescBatch = inventory.findIndex(
+        (i) =>
+          i.branchCode === branchCode &&
+          (i.description || '').trim().toLowerCase() === descNorm &&
+          (i.batchNo || '').trim().toLowerCase() === batchNorm
+      );
+      if (byExactDescBatch >= 0) return byExactDescBatch;
+
+      const byDescPositive = inventory.findIndex(
+        (i) =>
+          i.branchCode === branchCode &&
+          (i.description || '').trim().toLowerCase() === descNorm &&
+          (Number(i.quantity) || 0) > 0
+      );
+      if (byDescPositive >= 0) return byDescPositive;
+
+      const byDescAny = inventory.findIndex(
+        (i) =>
+          i.branchCode === branchCode &&
+          (i.description || '').trim().toLowerCase() === descNorm
+      );
+      if (byDescAny >= 0) return byDescAny;
+
+      if (codeNorm) {
+        const byCodePositive = inventory.findIndex(
+          (i) =>
+            i.branchCode === branchCode &&
+            (i.itemCode || '').trim() === codeNorm &&
+            (Number(i.quantity) || 0) > 0 &&
+            (isLidOnly || !(i.description || '').trim().toLowerCase().includes('lid only'))
+        );
+        if (byCodePositive >= 0) return byCodePositive;
+      }
+
+      return -1;
+    };
+
+    const resolvedItems: StockTransferLineItem[] = (transferInput.items || []).map((line, lineIndex) => {
       const qty = Number(line.quantity) || 0;
-      if (qty <= 0) return;
+      if (qty <= 0) return line;
 
       // Deduct from Issuing (From) Branch immediately on dispatch if it is a monitored warehouse branch
       const issuingIdx = isFromMonitored
-        ? workingInventory.findIndex(
-            (i) =>
-              (line.itemId &&
-                i.id === line.itemId &&
-                i.branchCode === transferInput.fromBranchCode) ||
-              (i.branchCode === transferInput.fromBranchCode &&
-                (i.description || '').toLowerCase() === (line.description || '').toLowerCase() &&
-                (i.batchNo || '').toLowerCase() === (line.batchNo || '').toLowerCase())
-          )
+        ? findIssuingInventoryIdx(workingInventory, transferInput.fromBranchCode, line)
         : -1;
 
       let issuingPrevQty = 0;
@@ -2240,7 +2286,15 @@ export default function App() {
         performedBy: performer,
         notes: transferInput.remarks || `Dispatched to ${transferInput.toBranchName} (Pending Receipt)`,
       });
+
+      return {
+        ...line,
+        itemId: issuingIdx >= 0 ? issuingItemId : line.itemId,
+        itemCode: issuingItemCode || line.itemCode,
+      };
     });
+
+    newTransfer.items = resolvedItems;
 
     await saveDocuments('warehouseItems', Array.from(itemsToSaveMap.values()));
     await saveDocuments('stockMovements', newMovements);
@@ -2331,14 +2385,44 @@ export default function App() {
         usedMovementIds.add(origOutMov.id);
       }
 
-      const findIssuingIdx = () =>
-        workingInventory.findIndex(
+      const findIssuingIdx = () => {
+        if (line.itemId) {
+          const byId = workingInventory.findIndex(
+            (i) => i.id === line.itemId && i.branchCode === target.fromBranchCode
+          );
+          if (byId >= 0) return byId;
+        }
+        const descNorm = (line.description || '').trim().toLowerCase();
+        const batchNorm = (line.batchNo || '').trim().toLowerCase();
+        const codeNorm = (line.itemCode || '').trim();
+        const isLidOnly = descNorm.includes('lid only');
+
+        const byExact = workingInventory.findIndex(
           (i) =>
-            (line.itemId && i.id === line.itemId && i.branchCode === target.fromBranchCode) ||
-            (i.branchCode === target.fromBranchCode &&
-              (i.description || '').toLowerCase() === (line.description || '').toLowerCase() &&
-              (i.batchNo || '').toLowerCase() === (line.batchNo || '').toLowerCase())
+            i.branchCode === target.fromBranchCode &&
+            (i.description || '').trim().toLowerCase() === descNorm &&
+            (i.batchNo || '').trim().toLowerCase() === batchNorm
         );
+        if (byExact >= 0) return byExact;
+
+        const byDesc = workingInventory.findIndex(
+          (i) =>
+            i.branchCode === target.fromBranchCode &&
+            (i.description || '').trim().toLowerCase() === descNorm
+        );
+        if (byDesc >= 0) return byDesc;
+
+        if (codeNorm) {
+          return workingInventory.findIndex(
+            (i) =>
+              i.branchCode === target.fromBranchCode &&
+              (i.itemCode || '').trim() === codeNorm &&
+              (Number(i.quantity) || 0) > 0 &&
+              (isLidOnly || !(i.description || '').trim().toLowerCase().includes('lid only'))
+          );
+        }
+        return -1;
+      };
 
       if (isCancelled) {
         if (origOutMov) {

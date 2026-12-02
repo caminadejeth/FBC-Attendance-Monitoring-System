@@ -4,8 +4,8 @@ import {
   formatDateMDYYYY,
   formatTime12Hr,
   getBreakTimes,
-  calculateGrossHours,
   getFilteredSummariesWithAbsents,
+  isPlaceholderBranch,
   resolveSummaryBranch,
 } from '../utils/timeFormatters';
 import { isFieldAdjusted, getAdjustedDisplayTime } from '../utils/adjustmentHelper';
@@ -16,11 +16,16 @@ import {
   printSinglePageDtrDocument,
   DtrPrintPayload,
 } from '../utils/dtrPrintHelper';
-import * as XLSX from 'xlsx';
+import {
+  exportBulkDtrExcel,
+  exportSingleEmployeeDtrExcel,
+  getLogsForUserInPeriod,
+} from '../utils/dtrExcelHelper';
 import {
   Search,
   Printer,
   Download,
+  FileSpreadsheet,
   Clock,
   ChevronDown,
   X,
@@ -246,7 +251,70 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
     }
   };
 
-  // Handle Export Excel Action
+  const [showBulkExportModal, setShowBulkExportModal] = useState(false);
+  const defaultManagerBranch = useMemo(() => {
+    if (currentUser?.role !== 'BRANCH_MANAGER') return 'ALL';
+    if (!isPlaceholderBranch(currentUser.branch)) return currentUser.branch!.trim();
+    if (!isPlaceholderBranch(currentUser.department)) return currentUser.department.trim();
+    return 'ALL';
+  }, [currentUser]);
+  const [bulkBranchFilter, setBulkBranchFilter] = useState<string>(defaultManagerBranch);
+  const [bulkLayout, setBulkLayout] = useState<'CONSOLIDATED' | 'PER_EMPLOYEE'>('CONSOLIDATED');
+  const [bulkIncludeZeroLogs, setBulkIncludeZeroLogs] = useState<boolean>(false);
+
+  useEffect(() => {
+    setBulkBranchFilter(defaultManagerBranch);
+  }, [defaultManagerBranch]);
+
+  const availableBranchesForBulk = useMemo(() => {
+    const branchSet = new Set<string>();
+    activeUsers.forEach((u) => {
+      if (!isPlaceholderBranch(u.branch)) branchSet.add(u.branch!.trim());
+      if (!isPlaceholderBranch(u.department)) branchSet.add(u.department.trim());
+    });
+    summaries.forEach((s) => {
+      const resolved = resolveSummaryBranch(s, users);
+      if (!isPlaceholderBranch(resolved)) branchSet.add(resolved.trim());
+    });
+    return Array.from(branchSet).sort((a, b) => a.localeCompare(b));
+  }, [activeUsers, summaries, users]);
+
+  const bulkTargetUsers = useMemo(() => {
+    if (bulkBranchFilter === 'ALL') return activeUsers;
+    const normFilter = bulkBranchFilter.trim().toLowerCase();
+    return activeUsers.filter((u) => {
+      const uBranch = (u.branch || '').trim().toLowerCase();
+      const uDept = (u.department || '').trim().toLowerCase();
+      if (uBranch === normFilter || uDept === normFilter) return true;
+      // Also include shift-based staff whose uploaded logs fall in the selected branch
+      return summaries.some(
+        (s) =>
+          s.employeeId === u.employeeId &&
+          resolveSummaryBranch(s, users, u).trim().toLowerCase() === normFilter
+      );
+    });
+  }, [activeUsers, bulkBranchFilter, summaries, users]);
+
+  const bulkPreviewStats = useMemo(() => {
+    let empWithLogs = 0;
+    let totalRows = 0;
+    bulkTargetUsers.forEach((u) => {
+      const logs = getLogsForUserInPeriod(u, summaries, startDate || undefined, endDate || undefined);
+      if (logs.length > 0) {
+        empWithLogs += 1;
+        totalRows += logs.length;
+      } else if (bulkIncludeZeroLogs) {
+        empWithLogs += 1;
+      }
+    });
+    return {
+      employeeCount: empWithLogs,
+      rowCount: totalRows,
+      candidateCount: bulkTargetUsers.length,
+    };
+  }, [bulkTargetUsers, summaries, startDate, endDate, bulkIncludeZeroLogs]);
+
+  // Handle Export Excel Action (Single Employee - includes adjusted times)
   const handleExportExcel = () => {
     if (!selectedUser || employeeDtrLogs.length === 0) {
       yellowCabSwal.fire({
@@ -257,60 +325,36 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
       return;
     }
 
-    const exportRows = employeeDtrLogs.map((s) => {
-      const breakTimes = getBreakTimes(s.punches);
-      const grossHours = calculateGrossHours(s.firstIn, s.lastOut);
-
-      const isAbsent = s.status === 'ABSENT';
-      const hasClockIn = Boolean(s.firstIn && s.firstIn !== 'No Data' && s.firstIn !== '--');
-      const hasClockOut = Boolean(s.lastOut && s.lastOut !== 'No Data' && s.lastOut !== '--');
-      const isPresent = !isAbsent && (hasClockIn || hasClockOut || (s.netHoursWorked && s.netHoursWorked > 0));
-
-      const hasBreakOut = Boolean(breakTimes.breakOut && breakTimes.breakOut !== 'No Data' && breakTimes.breakOut !== '--');
-      const hasBreakIn = Boolean(breakTimes.breakIn && breakTimes.breakIn !== 'No Data' && breakTimes.breakIn !== '--');
-
-      const isMissingBreakOut = isPresent && !hasBreakOut;
-      const isMissingBreakIn = isPresent && !hasBreakIn;
-
-      const breakOutStr = isMissingBreakOut ? 'Missing Break-Out' : breakTimes.breakOut === 'No Data' || !breakTimes.breakOut ? 'No Data' : breakTimes.breakOut;
-      const breakInStr = isMissingBreakIn ? 'Missing Break-In' : breakTimes.breakIn === 'No Data' || !breakTimes.breakIn ? 'No Data' : breakTimes.breakIn;
-
-      const breakStatusNote = isMissingBreakOut && isMissingBreakIn
-        ? 'Missing Break-In/Out'
-        : isMissingBreakOut
-        ? 'Missing Break-Out'
-        : isMissingBreakIn
-        ? 'Missing Break-In'
-        : null;
-
-      return {
-        'Employee ID': selectedUser.employeeId,
-        'Employee Name': selectedUser.name,
-        Branch: resolveSummaryBranch(s, users, selectedUser),
-        Department: selectedUser.department,
-        Date: formatDateMDYYYY(s.date),
-        Day: s.weekday,
-        'Clock In (Time-In)': s.firstIn ? formatTime12Hr(s.firstIn) : 'No Data',
-        'Break Out': breakOutStr,
-        'Break In': breakInStr,
-        'Clock Out (Time-Out)': s.lastOut ? formatTime12Hr(s.lastOut) : 'No Data',
-        'Total Break (Mins)': `${s.totalBreakMinutes}m`,
-        'Gross Hours': (Number(grossHours) || 0).toFixed(1),
-        'Worked Hours (Net)': (Number(s.netHoursWorked) || 0).toFixed(1),
-        'Undertime Deficit': (Number(s.undertimeHours) || 0) > 0 ? `-${(Number(s.undertimeHours) || 0).toFixed(1)}h` : '0.0h',
-        'Overtime Hours': (Number(s.overtimeHours) || 0) > 0 ? `+${(Number(s.overtimeHours) || 0).toFixed(1)}h` : '0.0h',
-        Status: breakStatusNote || s.status,
-        Remarks: [breakStatusNote, ...(s.anomalies || [])].filter(Boolean).join('; ') || 'OK',
-      };
-    });
-
-    const filename = `DTR_${selectedUser.employeeId || 'EMP'}_${(selectedUser.name || 'Employee').replace(/\s+/g, '_')}.xlsx`;
-    const ws = XLSX.utils.json_to_sheet(exportRows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Daily Time Record');
-    XLSX.writeFile(wb, filename);
-
+    const filename = exportSingleEmployeeDtrExcel(selectedUser, employeeDtrLogs, users, disputes);
     showExportToast(filename);
+  };
+
+  const handleBulkExportExcel = () => {
+    try {
+      const result = exportBulkDtrExcel({
+        users,
+        targetUsers: bulkTargetUsers,
+        summaries,
+        disputes,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        branchLabel: bulkBranchFilter === 'ALL' ? 'All_Branches' : bulkBranchFilter,
+        layout: bulkLayout,
+        includeZeroLogEmployees: bulkIncludeZeroLogs,
+      });
+      setShowBulkExportModal(false);
+      showExportToast(`${result.filename} (${result.employeeCount} employees, ${result.rowCount} rows)`);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'NO_DATA') {
+        yellowCabSwal.fire({
+          icon: 'warning',
+          title: 'No DTR Logs to Export',
+          text: 'No matching employee DTR records were found for the selected branch and date range.',
+        });
+      } else {
+        showErrorAlert('Bulk Export Failed', 'Could not generate the bulk DTR Excel workbook.');
+      }
+    }
   };
 
   return (
@@ -453,6 +497,15 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
             >
               <Download className="w-4 h-4 text-emerald-700" /> Export Excel
             </button>
+            {currentUser?.role !== 'STAFF' && (
+              <button
+                type="button"
+                onClick={() => setShowBulkExportModal(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-emerald-700 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4" /> Bulk DTR Export Excel
+              </button>
+            )}
           </div>
         </div>
 
@@ -670,11 +723,28 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
           ) : (
             employeeDtrLogs.map((s) => {
               const breakTimes = getBreakTimes(s.punches);
-              const isAbsent = s.status === 'ABSENT';
-              const hasClockIn = Boolean(s.firstIn && s.firstIn !== 'No Data' && s.firstIn !== '--');
-              const hasClockOut = Boolean(s.lastOut && s.lastOut !== 'No Data' && s.lastOut !== '--');
-              const hasBreakOut = Boolean(breakTimes.breakOut && breakTimes.breakOut !== 'No Data' && breakTimes.breakOut !== '--');
-              const hasBreakIn = Boolean(breakTimes.breakIn && breakTimes.breakIn !== 'No Data' && breakTimes.breakIn !== '--');
+              const isClockInAdj = isFieldAdjusted(s, 'firstIn', disputes);
+              const isBreakOutAdj = isFieldAdjusted(s, 'breakOut', disputes);
+              const isBreakInAdj = isFieldAdjusted(s, 'breakIn', disputes);
+              const isClockOutAdj = isFieldAdjusted(s, 'lastOut', disputes);
+
+              const clockInVal = getAdjustedDisplayTime(s, 'firstIn', disputes) || s.firstIn;
+              const breakOutVal = getAdjustedDisplayTime(s, 'breakOut', disputes) || s.breakOut;
+              const breakInVal = getAdjustedDisplayTime(s, 'breakIn', disputes) || s.breakIn;
+              const clockOutVal = getAdjustedDisplayTime(s, 'lastOut', disputes) || s.lastOut;
+
+              const isAbsent =
+                s.status === 'ABSENT' && !s.isAdjusted && !isClockInAdj && !isClockOutAdj && !clockInVal && !clockOutVal;
+              const hasClockIn = isClockInAdj || Boolean(clockInVal && clockInVal !== 'No Data' && clockInVal !== '--');
+              const hasClockOut = isClockOutAdj || Boolean(clockOutVal && clockOutVal !== 'No Data' && clockOutVal !== '--');
+              const hasBreakOut =
+                isBreakOutAdj ||
+                Boolean(breakOutVal && breakOutVal !== 'No Data' && breakOutVal !== '--') ||
+                Boolean(breakTimes.breakOut && breakTimes.breakOut !== 'No Data' && breakTimes.breakOut !== '--');
+              const hasBreakIn =
+                isBreakInAdj ||
+                Boolean(breakInVal && breakInVal !== 'No Data' && breakInVal !== '--') ||
+                Boolean(breakTimes.breakIn && breakTimes.breakIn !== 'No Data' && breakTimes.breakIn !== '--');
               const missingPunches: string[] = [];
               if (!isAbsent) {
                 if (!hasClockIn) missingPunches.push('In');
@@ -682,10 +752,6 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
                 if (!hasBreakIn) missingPunches.push('Brk-In');
                 if (!hasClockOut) missingPunches.push('Out');
               }
-              const clockInVal = getAdjustedDisplayTime(s, 'firstIn', disputes) || s.firstIn;
-              const breakOutVal = getAdjustedDisplayTime(s, 'breakOut', disputes) || s.breakOut;
-              const breakInVal = getAdjustedDisplayTime(s, 'breakIn', disputes) || s.breakIn;
-              const clockOutVal = getAdjustedDisplayTime(s, 'lastOut', disputes) || s.lastOut;
 
               return (
                 <div key={`mob-${s.id}`} className="border-2 border-zinc-900 rounded-xl p-3 bg-white space-y-2">
@@ -787,20 +853,6 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
               ) : (
                 employeeDtrLogs.map((s) => {
                   const breakTimes = getBreakTimes(s.punches);
-                  const isAbsent = s.status === 'ABSENT';
-                  const hasClockIn = Boolean(s.firstIn && s.firstIn !== 'No Data' && s.firstIn !== '--');
-                  const hasClockOut = Boolean(s.lastOut && s.lastOut !== 'No Data' && s.lastOut !== '--');
-                  const hasBreakOut = Boolean(breakTimes.breakOut && breakTimes.breakOut !== 'No Data' && breakTimes.breakOut !== '--');
-                  const hasBreakIn = Boolean(breakTimes.breakIn && breakTimes.breakIn !== 'No Data' && breakTimes.breakIn !== '--');
-
-                  const missingPunches: string[] = [];
-                  if (!isAbsent) {
-                    if (!hasClockIn) missingPunches.push('Clock-In');
-                    if (!hasBreakOut) missingPunches.push('Break-Out');
-                    if (!hasBreakIn) missingPunches.push('Break-In');
-                    if (!hasClockOut) missingPunches.push('Clock-Out');
-                  }
-
                   const isClockInAdj = isFieldAdjusted(s, 'firstIn', disputes);
                   const isBreakOutAdj = isFieldAdjusted(s, 'breakOut', disputes);
                   const isBreakInAdj = isFieldAdjusted(s, 'breakIn', disputes);
@@ -810,6 +862,27 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
                   const breakOutVal = getAdjustedDisplayTime(s, 'breakOut', disputes) || s.breakOut;
                   const breakInVal = getAdjustedDisplayTime(s, 'breakIn', disputes) || s.breakIn;
                   const clockOutVal = getAdjustedDisplayTime(s, 'lastOut', disputes) || s.lastOut;
+
+                  const isAbsent =
+                    s.status === 'ABSENT' && !s.isAdjusted && !isClockInAdj && !isClockOutAdj && !clockInVal && !clockOutVal;
+                  const hasClockIn = isClockInAdj || Boolean(clockInVal && clockInVal !== 'No Data' && clockInVal !== '--');
+                  const hasClockOut = isClockOutAdj || Boolean(clockOutVal && clockOutVal !== 'No Data' && clockOutVal !== '--');
+                  const hasBreakOut =
+                    isBreakOutAdj ||
+                    Boolean(breakOutVal && breakOutVal !== 'No Data' && breakOutVal !== '--') ||
+                    Boolean(breakTimes.breakOut && breakTimes.breakOut !== 'No Data' && breakTimes.breakOut !== '--');
+                  const hasBreakIn =
+                    isBreakInAdj ||
+                    Boolean(breakInVal && breakInVal !== 'No Data' && breakInVal !== '--') ||
+                    Boolean(breakTimes.breakIn && breakTimes.breakIn !== 'No Data' && breakTimes.breakIn !== '--');
+
+                  const missingPunches: string[] = [];
+                  if (!isAbsent) {
+                    if (!hasClockIn) missingPunches.push('Clock-In');
+                    if (!hasBreakOut) missingPunches.push('Break-Out');
+                    if (!hasBreakIn) missingPunches.push('Break-In');
+                    if (!hasClockOut) missingPunches.push('Clock-Out');
+                  }
 
                   return (
                     <tr key={s.id} className="hover:bg-amber-50/50 transition-colors">
@@ -1042,6 +1115,179 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
                 title="1-Page DTR Print Preview"
                 className="w-full max-w-[820px] min-h-[700px] h-[75vh] bg-white rounded-lg shadow-xl border border-zinc-400"
               />
+            </div>
+          </div>
+        </div>
+      )}
+      {/* BULK DTR EXPORT EXCEL MODAL */}
+      {showBulkExportModal && (
+        <div className="fixed inset-0 z-50 bg-zinc-950/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="bg-white w-full max-w-lg rounded-2xl border-2 border-zinc-950 shadow-2xl overflow-hidden">
+            <div className="bg-zinc-950 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-wider text-amber-400">
+                    Bulk DTR Export (Excel)
+                  </h3>
+                  <p className="text-[11px] text-zinc-300">
+                    Exports DTR records with approved time adjustments included
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkExportModal(false)}
+                className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white cursor-pointer"
+                aria-label="Close bulk export modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Date Range Summary / Inline Adjustment */}
+              <div className="bg-[#F7F8F5] rounded-xl border border-[#D3D8C8] p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-zinc-700">
+                    Pay Period Range
+                  </span>
+                  {(startDate || endDate) && (
+                    <button
+                      type="button"
+                      onClick={() => handlePresetChange('ALL_UPLOADED')}
+                      className="text-[11px] font-bold text-amber-800 hover:underline cursor-pointer"
+                    >
+                      Reset to All Uploaded
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => {
+                      setStartDate(e.target.value);
+                      setPayPeriodPreset('CUSTOM');
+                    }}
+                    className="px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white focus:ring-2 focus:ring-amber-400 focus:outline-none"
+                  />
+                  <span className="text-xs text-gray-400 font-bold">to</span>
+                  <input
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => {
+                      setEndDate(e.target.value);
+                      setPayPeriodPreset('CUSTOM');
+                    }}
+                    className="px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold text-gray-800 bg-white focus:ring-2 focus:ring-amber-400 focus:outline-none"
+                  />
+                  {!startDate && !endDate && (
+                    <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg">
+                      All Uploaded Logs
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Branch / Department Filter */}
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-zinc-700 mb-1">
+                  Branch / Department Scope
+                </label>
+                <select
+                  value={bulkBranchFilter}
+                  onChange={(e) => setBulkBranchFilter(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-xl text-xs font-bold text-gray-900 bg-white focus:ring-2 focus:ring-amber-400 focus:outline-none"
+                >
+                  <option value="ALL">All Branches / Departments ({activeUsers.length} active)</option>
+                  {availableBranchesForBulk.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Workbook Sheet Layout */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-black uppercase tracking-wider text-zinc-700">
+                  Excel Workbook Format
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBulkLayout('CONSOLIDATED')}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      bulkLayout === 'CONSOLIDATED'
+                        ? 'border-zinc-950 bg-amber-50 ring-1 ring-zinc-950'
+                        : 'border-gray-200 bg-white hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="text-xs font-black text-zinc-950">Consolidated (2 Sheets)</div>
+                    <div className="text-[11px] text-gray-600 mt-0.5">
+                      Summary sheet + All DTR logs in one table
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkLayout('PER_EMPLOYEE')}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      bulkLayout === 'PER_EMPLOYEE'
+                        ? 'border-zinc-950 bg-amber-50 ring-1 ring-zinc-950'
+                        : 'border-gray-200 bg-white hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="text-xs font-black text-zinc-950">Sheet Per Employee</div>
+                    <div className="text-[11px] text-gray-600 mt-0.5">
+                      Summary + All Logs + individual tab per staff
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Include zero-log employees option */}
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-gray-200 bg-gray-50/70 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkIncludeZeroLogs}
+                  onChange={(e) => setBulkIncludeZeroLogs(e.target.checked)}
+                  className="mt-0.5 rounded border-gray-300 text-emerald-700 focus:ring-emerald-600"
+                />
+                <span className="text-xs text-gray-700 leading-snug">
+                  <span className="font-bold text-gray-900 block">
+                    Include active employees with 0 logs in period
+                  </span>
+                  When a date range is selected, days with no punches are listed as Absent.
+                </span>
+              </label>
+
+              {/* Preview Count Banner */}
+              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                <span className="font-bold text-emerald-950">Ready to Export:</span>
+                <span className="font-mono font-black text-emerald-900">
+                  {bulkPreviewStats.employeeCount} employee(s) • {bulkPreviewStats.rowCount} DTR row(s)
+                </span>
+              </div>
+
+              {/* Footer Actions */}
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkExportModal(false)}
+                  className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 font-bold text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBulkExportExcel}
+                  disabled={bulkPreviewStats.employeeCount === 0}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black text-xs uppercase tracking-wider shadow-xs cursor-pointer"
+                >
+                  <Download className="w-4 h-4" /> Download Bulk Excel
+                </button>
+              </div>
             </div>
           </div>
         </div>
