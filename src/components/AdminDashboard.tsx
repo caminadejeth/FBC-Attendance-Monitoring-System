@@ -8,7 +8,6 @@ import {
   DisputeRequest,
   User,
   BiometricPunch,
-  WorkSchedule,
   CtoRequest,
   CtoManualAdjustment,
   CtoRequestType,
@@ -17,8 +16,9 @@ import {
   ActivityActionType,
   AdminAlertCategoryKey,
   AdminEmailNotificationConfig,
+  UploadedBiometricFile,
 } from '../types';
-import { WorkScheduleManager } from './WorkScheduleManager';
+import { UploadedFilesViewer } from './UploadedFilesViewer';
 import { ZktecoDatUploader } from './ZktecoDatUploader';
 import { EmployeeDtrSheet } from './EmployeeDtrSheet';
 import { ActivityLogsTable } from './ActivityLogsTable';
@@ -96,16 +96,15 @@ import {
 } from '../utils/adminAlerts';
 
 interface AdminDashboardProps {
+  currentUser?: User;
   users: User[];
   summaries: AttendanceSummaryDaily[];
   disputes: DisputeRequest[];
   punches: BiometricPunch[];
-  schedules?: WorkSchedule[];
   ctoRequests?: CtoRequest[];
   ctoAdjustments?: CtoManualAdjustment[];
   activityLogs?: ActivityLog[];
-  onSaveSchedule?: (schedule: WorkSchedule) => void;
-  onUploadProcessed: (newSummaries: AttendanceSummaryDaily[]) => void;
+  onUploadProcessed: (newSummaries: AttendanceSummaryDaily[], uploadMeta?: Partial<UploadedBiometricFile>) => void;
   onUpdateSummaryAnomaly?: (summaryId: string, newNote: string) => void;
   onApproveDispute: (disputeId: string, adminNotes: string, approverRole?: 'MANAGER' | 'PAYROLL' | 'ADMIN') => Promise<void> | void;
   onRejectDispute: (disputeId: string, adminNotes: string) => Promise<void> | void;
@@ -144,15 +143,14 @@ interface AdminDashboardProps {
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  currentUser,
   users,
   summaries,
   disputes,
   punches,
-  schedules = [],
   ctoRequests = [],
   ctoAdjustments = [],
   activityLogs = [],
-  onSaveSchedule = () => {},
   onUploadProcessed,
   onUpdateSummaryAnomaly,
   onApproveDispute,
@@ -394,7 +392,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Search & Filter state
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [departmentFilter, setDepartmentFilter] = useState<string>('ALL');
+  const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [activePreset, setActivePreset] = useState<string>('ALL');
@@ -711,7 +709,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </label>
           </div>
           <div class="bg-amber-50 border border-amber-200 p-2.5 rounded-lg text-[11px] text-amber-900 font-semibold">
-            🛡️ <strong>Preserved Data:</strong> Employee profiles, work schedules, and approved disputes/CTO records will remain untouched.
+            🛡️ <strong>Preserved Data:</strong> Employee profiles and approved disputes/CTO records will remain untouched.
           </div>
           <p class="font-bold text-zinc-900">Type <span class="text-rose-700 font-mono underline">CLEAR</span> below to confirm deletion:</p>
         </div>
@@ -844,7 +842,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setIsProcessing(false);
 
     if (result.isValid) {
-      onUploadProcessed(result.summaries);
+      const ext = file.name.split('.').pop()?.toUpperCase();
+      const fileFormat: UploadedBiometricFile['fileFormat'] =
+        ext === 'XLSX' ? 'XLSX' : 'XLS';
+      onUploadProcessed(result.summaries, {
+        fileName: file.name,
+        fileFormat,
+        fileSizeBytes: file.size,
+        rawRowsCount: result.rawRowsCount,
+        cleanedPunchesCount: result.cleanedPunchesCount,
+        warnings: result.warnings,
+      });
       setUploadMessage({
         type: 'success',
         title: 'Biometric File Successfully Processed & Cleaned!',
@@ -882,6 +890,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     endDate
   );
 
+  const logBranchOptions = Array.from(
+    new Set(
+      rangeSummaries
+        .map((s) => resolveSummaryBranch(s, users))
+        .filter((b): b is string => Boolean(b))
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
   // Filtered summaries calculation (Sorted ASCENDING by date)
   const filteredSummaries = rangeSummaries
     .filter((s) => {
@@ -893,27 +909,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         (s.date || '').includes(searchTerm) ||
         formattedDate.includes(searchTerm);
 
+      const resolvedBranch = resolveSummaryBranch(s, users);
+      const matchesBranch =
+        branchFilter === 'ALL' ||
+        resolvedBranch === branchFilter ||
+        s.branch === branchFilter;
+
       const matchesStatus =
         statusFilter === 'ALL' ||
         s.status === statusFilter ||
         (statusFilter === 'ANOMALY' && s.status !== 'COMPLETE') ||
         (statusFilter === 'LACKING' && (s.status === 'LACKING' || s.status === 'MISSING_IN' || s.status === 'MISSING_OUT'));
 
-      const resolvedBranch = resolveSummaryBranch(s, users);
-      const matchesDept =
-        departmentFilter === 'ALL' ||
-        resolvedBranch === departmentFilter ||
-        s.department === departmentFilter;
-
-      return matchesSearch && matchesStatus && matchesDept;
+      return matchesSearch && matchesBranch && matchesStatus;
     })
     .sort((a, b) => {
       if (a.date !== b.date) return a.date.localeCompare(b.date);
       return a.employeeId.localeCompare(b.employeeId);
     });
-
-  // Unique departments for filter dropdown
-  const departments = Array.from(new Set(users.map((u) => u.department)));
 
   // KPI Metrics
   const totalLogs = summaries.length;
@@ -950,7 +963,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       const normalizedRole = normalizeUserRole(user.role);
       const isShiftBased = normalizedRole === 'STAFF' || normalizedRole === 'SHIFT_MANAGER';
-      const rawDept = (user.department || user.branch || '').trim();
+      const rawDept = (user.branch || user.department || '').trim();
       const normalizedDept = isShiftBased
         ? 'No fixed branch (Assigned per shift)'
         : (rawDept &&
@@ -1048,7 +1061,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     const resolvedRole = normalizeUserRole(userFormData.role);
     const isShiftBasedRole = resolvedRole === 'STAFF' || resolvedRole === 'SHIFT_MANAGER';
-    const rawDept = (userFormData.department || '').trim();
+    const rawDept = (userFormData.branch || userFormData.department || '').trim();
     const resolvedDepartment = isShiftBasedRole
       ? 'No fixed branch (Assigned per shift)'
       : (rawDept &&
@@ -1477,7 +1490,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* SECTION: ZKTECO OLD VERSION .DAT FILE UPLOADER */}
       {activeTab === 'upload-dat' && (
         <div className="space-y-6 animate-in fade-in">
-          <ZktecoDatUploader users={users} onUploadProcessed={onUploadProcessed} />
+          <ZktecoDatUploader users={users} currentUser={currentUser} onUploadProcessed={onUploadProcessed} />
         </div>
       )}
 
@@ -1581,15 +1594,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* SECTION WORK SCHEDULE ROSTER */}
-      {(activeTab === 'schedules' || activeTab === 'all') && (
-        <WorkScheduleManager
-          currentUser={{ ...users[0], role: 'ADMIN' }}
+      {/* SECTION UPLOADED BIOMETRIC FILES & LOG DETAILS */}
+      {activeTab === 'uploaded-files' && (
+        <UploadedFilesViewer
           users={users}
-          schedules={schedules}
-          ctoRequests={ctoRequests}
           summaries={summaries}
-          onSaveSchedule={onSaveSchedule}
+          disputes={disputes}
         />
       )}
 
@@ -1600,7 +1610,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           summaries={summaries}
           disputes={disputes}
           punches={punches}
-          currentUser={users[0]}
+          currentUser={currentUser || users.find((u) => u.role === 'ADMIN') || users[0]}
         />
       )}
 
@@ -1668,7 +1678,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-zinc-200">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-zinc-200">
               <DatePickerInput
                 label="Start Date (M/D/YYYY)"
                 value={startDate}
@@ -1698,11 +1708,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </div>
 
-              <div className="flex items-end gap-2">
+              <div className="flex items-end">
+                <select
+                  id="select-admin-logs-branch-filter"
+                  value={branchFilter}
+                  onChange={(e) => setBranchFilter(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded-xl text-xs font-bold text-gray-700 bg-white cursor-pointer"
+                >
+                  <option value="ALL">All Branches</option>
+                  {logBranchOptions.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-end">
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
-                  className="w-1/2 px-2.5 py-1.5 border border-gray-300 rounded-xl text-xs font-bold text-gray-700 bg-white"
+                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded-xl text-xs font-bold text-gray-700 bg-white cursor-pointer"
                 >
                   <option value="ALL">All Statuses</option>
                   <option value="COMPLETE">8h Flexi Compliant</option>
@@ -1711,19 +1737,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <option value="OVERTIME">Overtime (&gt; 8.0h)</option>
                   <option value="LACKING">Lacking (Missing In/Out)</option>
                   <option value="ABSENT">Absent (No Punches)</option>
-                </select>
-
-                <select
-                  value={departmentFilter}
-                  onChange={(e) => setDepartmentFilter(e.target.value)}
-                  className="w-1/2 px-2.5 py-1.5 border border-gray-300 rounded-xl text-xs font-bold text-gray-700 bg-white"
-                >
-                  <option value="ALL">All Depts</option>
-                  {departments.map((dept) => (
-                    <option key={dept} value={dept}>
-                      {dept}
-                    </option>
-                  ))}
                 </select>
               </div>
             </div>
@@ -2174,7 +2187,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={(e) => setAdminDisputeBranchFilter(e.target.value)}
                     className="bg-white border border-zinc-300 text-zinc-900 text-xs rounded-xl p-2 font-bold focus:ring-2 focus:ring-[#656D4A] focus:outline-none"
                   >
-                    <option value="ALL">All Branches / Departments</option>
+                    <option value="ALL">All Branches</option>
                     {availableBranches.map((b) => (
                       <option key={b} value={b}>
                         {b}
@@ -2757,7 +2770,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <thead className="bg-[#F7F8F5] text-[#4A543E] font-bold uppercase tracking-wider border-b border-gray-200">
                     <tr>
                       <th className="p-3">Employee</th>
-                      <th className="p-3">Department</th>
                       <th className="p-3 text-center">Credited</th>
                       <th className="p-3 text-center">Manual Adj.</th>
                       <th className="p-3 text-center">Used Leave</th>
@@ -2773,7 +2785,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="font-bold text-[#2C3524]">{u.name}</div>
                             <div className="text-[10px] text-gray-400 font-mono">{u.employeeId}</div>
                           </td>
-                          <td className="p-3 text-gray-600">{u.department}</td>
                           <td className="p-3 text-center font-mono font-bold text-emerald-700">
                             +{stats.creditedApproved.toFixed(1)}h
                           </td>
@@ -2834,7 +2845,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Staff & Employee Account Management
                 </h2>
                 <p className="text-xs text-gray-500">
-                  Configure staff PINs, roles, department assignments, and hire dates ({users.length} accounts total)
+                  Configure staff PINs, roles, branch assignments, and hire dates ({users.length} accounts total)
                 </p>
               </div>
 
@@ -2949,7 +2960,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-gray-100 text-gray-700">
-                          {u.department}
+                          {u.branch || u.department || 'Main Branch'}
                         </span>
                       )}
                     </div>
@@ -3015,7 +3026,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <tr>
                     <th className="p-3">Name / ID</th>
                     <th className="p-3">Role</th>
-                    <th className="p-3">Department</th>
+                    <th className="p-3">Branch</th>
                     <th className="p-3">Position</th>
                     <th className="p-3">Passcode PIN</th>
                     <th className="p-3">Date Hired</th>
@@ -3066,7 +3077,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             No fixed branch (Assigned per shift)
                           </span>
                         ) : (
-                          u.department
+                          u.branch || u.department || 'Main Branch'
                         )}
                       </td>
                       <td className="p-3">{u.position}</td>
@@ -3346,18 +3357,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <span>⚡ No fixed branch (Assigned per shift)</span>
                     </div>
                   ) : (() => {
+                    const rawBranchVal = userFormData.branch || userFormData.department;
                     const currentDept =
-                      userFormData.department &&
-                      userFormData.department !== 'No fixed branch (Assigned per shift)' &&
-                      userFormData.department !== 'Store Operations'
-                        ? userFormData.department
+                      rawBranchVal &&
+                      rawBranchVal !== 'No fixed branch (Assigned per shift)' &&
+                      rawBranchVal !== 'Store Operations'
+                        ? rawBranchVal
                         : 'YC Ebloc';
                     const deptOptions = BRANCH_DEPARTMENT_OPTIONS.includes(currentDept)
                       ? BRANCH_DEPARTMENT_OPTIONS
                       : [currentDept, ...BRANCH_DEPARTMENT_OPTIONS];
                     return (
                       <select
-                        id="select-user-department"
+                        id="select-user-branch"
                         value={currentDept}
                         onChange={(e) =>
                           setUserFormData({
@@ -3386,12 +3398,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={(e) => {
                       const newRole = normalizeUserRole(e.target.value);
                       const isShiftBased = newRole === 'STAFF' || newRole === 'SHIFT_MANAGER';
+                      const prevBranchVal = userFormData.branch || userFormData.department;
                       const nextDept = isShiftBased
                         ? 'No fixed branch (Assigned per shift)'
-                        : (userFormData.department &&
-                           userFormData.department !== 'No fixed branch (Assigned per shift)' &&
-                           userFormData.department !== 'Store Operations'
-                            ? userFormData.department
+                        : (prevBranchVal &&
+                           prevBranchVal !== 'No fixed branch (Assigned per shift)' &&
+                           prevBranchVal !== 'Store Operations'
+                            ? prevBranchVal
                             : 'YC Ebloc');
                       setUserFormData({
                         ...userFormData,
@@ -3638,9 +3651,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Branch / Department</label>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Branch</label>
                 <input
-                  id="input-admin-cto-department"
+                  id="input-admin-cto-branch"
                   type="text"
                   value={ctoFormData.department}
                   onChange={(e) =>

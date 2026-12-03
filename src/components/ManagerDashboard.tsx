@@ -10,9 +10,8 @@ import {
   DisputeRequest,
   User,
   BiometricPunch,
-  WorkSchedule,
+  UploadedBiometricFile,
 } from '../types';
-import { WorkScheduleManager } from './WorkScheduleManager';
 import { ZktecoDatUploader } from './ZktecoDatUploader';
 import { CtoLeaveDashboard } from './CtoLeaveDashboard';
 import { EmployeeDtrSheet } from './EmployeeDtrSheet';
@@ -71,9 +70,10 @@ interface ManagerDashboardProps {
   punches: BiometricPunch[];
   ctoRequests: CtoRequest[];
   ctoAdjustments: CtoManualAdjustment[];
-  schedules?: WorkSchedule[];
-  onSaveSchedule?: (schedule: WorkSchedule) => void;
-  onUploadProcessed: (newSummaries: AttendanceSummaryDaily[]) => void;
+  onUploadProcessed: (
+    newSummaries: AttendanceSummaryDaily[],
+    uploadMeta?: Partial<UploadedBiometricFile>
+  ) => void;
   onUpdateSummaryAnomaly?: (summaryId: string, newNote: string) => void;
   onApproveDispute?: (id: string, notes?: string, role?: 'MANAGER' | 'PAYROLL' | 'ADMIN') => void;
   onRejectDispute?: (id: string, notes?: string) => void;
@@ -95,8 +95,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   punches,
   ctoRequests,
   ctoAdjustments,
-  schedules = [],
-  onSaveSchedule = () => {},
   onUploadProcessed,
   onUpdateSummaryAnomaly,
   onApproveDispute,
@@ -111,7 +109,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   activeTab,
 }) => {
   // Navigation sub-tab inside Manager Dashboard
-  const [managerTab, setManagerTab] = useState<'MY_DISPUTES' | 'ZKTECO_UPLOAD' | 'ZKTECO_DAT' | 'BRANCH_LOGS' | 'DTR_LOGS' | 'SCHEDULES' | 'DISPUTES' | 'MY_CTO'>('BRANCH_LOGS');
+  const [managerTab, setManagerTab] = useState<'MY_DISPUTES' | 'ZKTECO_UPLOAD' | 'ZKTECO_DAT' | 'BRANCH_LOGS' | 'DTR_LOGS' | 'DISPUTES' | 'MY_CTO'>('BRANCH_LOGS');
 
   // Sync activeTab prop from sidebar navigation
   React.useEffect(() => {
@@ -125,8 +123,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       setManagerTab('BRANCH_LOGS');
     } else if (activeTab === 'disputes' || activeTab === 'time-adjustments') {
       setManagerTab('DISPUTES');
-    } else if (activeTab === 'schedules') {
-      setManagerTab('SCHEDULES');
     } else if (activeTab === 'my-cto') {
       setManagerTab('MY_CTO');
     } else if (activeTab === 'my-disputes') {
@@ -291,7 +287,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             : uploaderBranch,
         };
       });
-      onUploadProcessed(taggedSummaries);
+      const ext = file.name.split('.').pop()?.toUpperCase();
+      const fileFormat: UploadedBiometricFile['fileFormat'] =
+        ext === 'XLSX' ? 'XLSX' : 'XLS';
+      onUploadProcessed(taggedSummaries, {
+        fileName: file.name,
+        fileFormat,
+        fileSizeBytes: file.size,
+        rawRowsCount: result.rawRowsCount,
+        cleanedPunchesCount: result.cleanedPunchesCount,
+        warnings: result.warnings,
+      });
       setUploadMessage({
         type: 'success',
         title: 'ZKTeco Biometric File Successfully Parsed & Cleaned!',
@@ -355,7 +361,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       'Employee ID': s.employeeId,
       'Employee Name': s.employeeName,
       'Branch': resolveSummaryBranch(s, users),
-      'Department': s.department,
       'Date': s.date,
       'Weekday': s.weekday,
       'Clock In': s.firstIn || 'MISSING',
@@ -469,7 +474,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   <span className="font-mono font-bold text-amber-900">{currentUser.employeeId}</span>
                   <span>•</span>
                   <span className="flex items-center gap-1 font-bold text-zinc-900">
-                    <Building2 className="w-3.5 h-3.5 text-amber-600" /> {currentUser.department}
+                    <Building2 className="w-3.5 h-3.5 text-amber-600" /> {currentUser.branch || currentUser.department || 'Main Branch'}
                   </span>
                   <span>•</span>
                   <span className="font-semibold text-zinc-700">{currentUser.position}</span>
@@ -524,20 +529,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           punches={punches}
           currentUser={currentUser}
         />
-      )}
-
-      {/* TAB 0: WORK SCHEDULE ROSTER */}
-      {managerTab === 'SCHEDULES' && (
-        <div className="space-y-6 animate-in fade-in">
-          <WorkScheduleManager
-            currentUser={currentUser}
-            users={users}
-            schedules={schedules}
-            ctoRequests={ctoRequests}
-            summaries={summaries}
-            onSaveSchedule={onSaveSchedule}
-          />
-        </div>
       )}
 
       {/* TAB: TIME ADJUSTMENT APPROVALS (BRANCH MANAGER) */}
@@ -724,7 +715,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 onApproveDispute(d.id, reviewNotes, 'MANAGER');
                                 showSuccessAlert(
                                   'Branch Manager Approval Recorded!',
-                                  `Approved adjustment for ${d.employeeName} on ${formatDateMDYYYY(d.date)}. Request forwarded to Payroll Department for final sign-off.`
+                                  `Approved adjustment for ${d.employeeName} on ${formatDateMDYYYY(d.date)}. Request forwarded to Payroll for final sign-off.`
                                 );
                               }}
                               className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-2xs cursor-pointer"
@@ -1356,7 +1347,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     Branch Staff CTO Requests Approval Queue ({branchStaffCtoRequests.length})
                   </h3>
                   <p className="text-xs text-gray-500">
-                    Review and approve staff CTO Leave and Credit requests for <strong>{currentUser.department}</strong>. CTO Leave approval requires authorization from both Branch Manager and Payroll Department.
+                    Review and approve staff CTO Leave and Credit requests for <strong>{currentUser.branch || currentUser.department || 'your branch'}</strong>. CTO Leave approval requires authorization from both Branch Manager and Payroll.
                   </p>
                 </div>
                 {pendingManagerApproval.length > 0 && (
@@ -1399,7 +1390,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                             <span className="font-extrabold text-xs text-[#2C3524]">{req.employeeName}</span>
                             <span className="text-xs font-mono font-bold text-gray-500">({req.employeeId})</span>
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-zinc-100 text-zinc-800">
-                              {req.department}
+                              {req.branch || req.department || 'Main Branch'}
                             </span>
                           </div>
 
@@ -1449,15 +1440,15 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 </span>
                               )}
 
-                              {req.payrollApproved ? (
+                                {req.payrollApproved ? (
                                 <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300 flex items-center gap-1">
                                   <Check className="w-3 h-3 text-emerald-700" />
-                                  Payroll Department Approved ({req.payrollApprovedBy || 'Payroll'})
+                                  Payroll Approved ({req.payrollApprovedBy || 'Payroll'})
                                 </span>
                               ) : (
                                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-200 text-amber-950 border border-amber-300 flex items-center gap-1">
                                   <Clock className="w-3 h-3 text-amber-800" />
-                                  Pending Payroll Department Approval
+                                  Pending Payroll Approval
                                 </span>
                               )}
                             </div>

@@ -166,7 +166,7 @@ export const PersonalPunchesTable: React.FC<PersonalPunchesTableProps> = ({
     setCtoReason('');
     showSuccessAlert(
       `CTO ${ctoRequestType === 'CREDIT' ? 'Credit' : 'Leave'} Request Transmitted!`,
-      `Your CTO ${ctoRequestType === 'CREDIT' ? 'credit' : 'leave'} request for ${ctoDate} (${ctoHours} hrs) has been submitted for Payroll Department approval.`
+      `Your CTO ${ctoRequestType === 'CREDIT' ? 'credit' : 'leave'} request for ${ctoDate} (${ctoHours} hrs) has been submitted for Payroll approval.`
     );
   };
 
@@ -876,8 +876,8 @@ export const PersonalPunchesTable: React.FC<PersonalPunchesTableProps> = ({
                 </span>
                 <p className="text-[10px] text-amber-800 leading-tight">
                   {ctoRequestType === 'CREDIT'
-                    ? 'Hours will be added to your balance once approved by the Payroll department.'
-                    : 'Hours will be deducted from your balance once approved by the Payroll department.'}
+                    ? 'Hours will be added to your balance once approved by Payroll.'
+                    : 'Hours will be deducted from your balance once approved by Payroll.'}
                 </p>
               </div>
 

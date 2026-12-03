@@ -3,7 +3,6 @@ import {
   AttendanceStatus,
   AttendanceSummaryDaily,
   BiometricPunch,
-  RawBiometricRow,
   User,
 } from '../types';
 import { isPlaceholderBranch } from './timeFormatters';
@@ -407,6 +406,71 @@ function createDailySummariesFromShiftGroups(shiftGroups: ShiftGroup[]): Attenda
   return summaries;
 }
 
+interface CapturedRawRow {
+  idx: number;
+  empId: string;
+  dateYMD: string;
+  rowObj: Record<string, string | number>;
+}
+
+function attachRawRowsToSummaries(
+  summaries: AttendanceSummaryDaily[],
+  rawHeaders: string[],
+  rawRecords: CapturedRawRow[],
+  punchIdToRowIdx: Map<string, number>
+): void {
+  if (summaries.length === 0 || rawRecords.length === 0) return;
+
+  const rowByIdx = new Map<number, CapturedRawRow>();
+  for (const rec of rawRecords) {
+    rowByIdx.set(rec.idx, rec);
+  }
+
+  const attachedIndices = new Set<number>();
+
+  for (const summary of summaries) {
+    const matchedIndices = new Set<number>();
+
+    for (const p of summary.punches || []) {
+      const idx = punchIdToRowIdx.get(p.id);
+      if (idx !== undefined && rowByIdx.has(idx)) {
+        matchedIndices.add(idx);
+      }
+    }
+
+    for (const rec of rawRecords) {
+      if (rec.empId === summary.employeeId && rec.dateYMD === summary.date) {
+        matchedIndices.add(rec.idx);
+      }
+    }
+
+    const sortedIndices = Array.from(matchedIndices).sort((a, b) => a - b);
+    sortedIndices.forEach((idx) => attachedIndices.add(idx));
+
+    summary.uploadRawHeaders = rawHeaders;
+    summary.rawUploadRows = sortedIndices.map((idx) => rowByIdx.get(idx)!.rowObj);
+  }
+
+  // Attach any remaining unattached raw rows (e.g. absent "--" Excel rows or deduplicated overnight punches)
+  const leftover: CapturedRawRow[] = [];
+  for (const rec of rawRecords) {
+    if (attachedIndices.has(rec.idx)) continue;
+    const sameEmpSummary = summaries.find((s) => s.employeeId === rec.empId);
+    if (sameEmpSummary && sameEmpSummary.date === rec.dateYMD) {
+      sameEmpSummary.rawUploadRows = [...(sameEmpSummary.rawUploadRows || []), rec.rowObj];
+      attachedIndices.add(rec.idx);
+    } else {
+      leftover.push(rec);
+    }
+  }
+
+  if (leftover.length > 0 && summaries.length > 0) {
+    summaries[0].uploadExtraRawRows = leftover
+      .sort((a, b) => a.idx - b.idx)
+      .map((r) => r.rowObj);
+  }
+}
+
 /**
  * Parse Excel File (.xls or .xlsx) and process biometric log data
  */
@@ -554,9 +618,15 @@ export async function parseAndCleanBiometricExcel(
           });
         }
 
-        // Parse individual punches
+        // Parse individual punches & preserve exact raw rows as uploaded
         const allPunches: BiometricPunch[] = [];
-        const rawRowsMap = new Map<string, RawBiometricRow[]>();
+        const punchIdToRowIdx = new Map<string, number>();
+        const capturedRawRows: CapturedRawRow[] = [];
+
+        const rawHeaders = firstRowKeys.filter((k) => {
+          if (!k.startsWith('__EMPTY')) return true;
+          return rawJson.some((r) => String(r[k] ?? '').trim() !== '');
+        });
 
         rawJson.forEach((row, idx) => {
           const empId = String(row[empIdKey!] || '').trim();
@@ -573,6 +643,19 @@ export async function parseAndCleanBiometricExcel(
           }
 
           const dateVal = String(row[dateKey!] || '').trim();
+          const normalizedDateYMD = formatTimestamp(dateVal, '00:00:00').split(' ')[0] || dateVal;
+          const cleanRawRow: Record<string, string | number> = { __idx: idx };
+          for (const hKey of rawHeaders) {
+            const val = row[hKey];
+            cleanRawRow[hKey] = val === undefined || val === null ? '' : String(val);
+          }
+          capturedRawRows.push({
+            idx,
+            empId,
+            dateYMD: normalizedDateYMD,
+            rowObj: cleanRawRow,
+          });
+
           const clockInVal = String(row[clockInKey!] || '').trim();
           const clockOutVal = String(row[clockOutKey!] || '').trim();
           const breakOutVal = breakOutKey ? String(row[breakOutKey] || '').trim() : '';
@@ -581,8 +664,10 @@ export async function parseAndCleanBiometricExcel(
           if (clockInVal && clockInVal !== '--' && clockInVal !== 'N/A') {
             const ts = formatTimestamp(dateVal, clockInVal);
             if (ts) {
+              const pId = `punch-${idx}-in`;
+              punchIdToRowIdx.set(pId, idx);
               allPunches.push({
-                id: `punch-${idx}-in`,
+                id: pId,
                 employeeId: empId,
                 timestamp: ts,
                 type: 'IN',
@@ -594,8 +679,10 @@ export async function parseAndCleanBiometricExcel(
           if (breakOutVal && breakOutVal !== '--') {
             const ts = formatTimestamp(dateVal, breakOutVal);
             if (ts) {
+              const pId = `punch-${idx}-bout`;
+              punchIdToRowIdx.set(pId, idx);
               allPunches.push({
-                id: `punch-${idx}-bout`,
+                id: pId,
                 employeeId: empId,
                 timestamp: ts,
                 type: 'BREAK_OUT',
@@ -607,8 +694,10 @@ export async function parseAndCleanBiometricExcel(
           if (breakInVal && breakInVal !== '--') {
             const ts = formatTimestamp(dateVal, breakInVal);
             if (ts) {
+              const pId = `punch-${idx}-bin`;
+              punchIdToRowIdx.set(pId, idx);
               allPunches.push({
-                id: `punch-${idx}-bin`,
+                id: pId,
                 employeeId: empId,
                 timestamp: ts,
                 type: 'BREAK_IN',
@@ -620,8 +709,10 @@ export async function parseAndCleanBiometricExcel(
           if (clockOutVal && clockOutVal !== '--' && clockOutVal !== 'N/A') {
             const ts = formatTimestamp(dateVal, clockOutVal);
             if (ts) {
+              const pId = `punch-${idx}-out`;
+              punchIdToRowIdx.set(pId, idx);
               allPunches.push({
-                id: `punch-${idx}-out`,
+                id: pId,
                 employeeId: empId,
                 timestamp: ts,
                 type: 'OUT',
@@ -671,6 +762,7 @@ export async function parseAndCleanBiometricExcel(
 
         const shiftGroups = groupPunchesIntoShiftBuckets(cleanedPunches, usersList, nameMap);
         const summaries = createDailySummariesFromShiftGroups(shiftGroups);
+        attachRawRowsToSummaries(summaries, rawHeaders, capturedRawRows, punchIdToRowIdx);
 
         resolve({
           isValid: true,
@@ -859,6 +951,9 @@ export async function parseAndCleanBiometricDat(
         const warnings: string[] = [];
         const errors: string[] = [];
         const rawPunches: BiometricPunch[] = [];
+        const datPunchIdToRowIdx = new Map<string, number>();
+        const datCapturedRows: CapturedRawRow[] = [];
+        const datRawHeaders = ['Line #', 'Raw ID', 'Name', 'Date', 'Time', 'Punch Code', 'Raw Line'];
 
         // Build employee lookup maps for ID resolution
         const empMapByRawId = new Map<string, User>();
@@ -981,8 +1076,25 @@ export async function parseAndCleanBiometricDat(
           const formattedTs = formatTimestamp(dateStr, timeStr || '08:00:00');
           if (formattedTs) {
             validLinesCount++;
+            const pId = `dat-punch-${lineIdx}`;
+            datPunchIdToRowIdx.set(pId, lineIdx);
+            datCapturedRows.push({
+              idx: lineIdx,
+              empId: resolvedEmpId,
+              dateYMD: formattedTs.split(' ')[0] || dateStr,
+              rowObj: {
+                'Line #': String(lineIdx + 1),
+                'Raw ID': rawEmpId,
+                'Name': resolvedName || '',
+                'Date': dateStr,
+                'Time': timeStr || '',
+                'Punch Code': punchCodeStr,
+                'Raw Line': trimmed,
+                __idx: lineIdx,
+              },
+            });
             rawPunches.push({
-              id: `dat-punch-${lineIdx}`,
+              id: pId,
               employeeId: resolvedEmpId,
               timestamp: formattedTs,
               type,
@@ -1040,6 +1152,7 @@ export async function parseAndCleanBiometricDat(
 
         const shiftGroups = groupPunchesIntoShiftBuckets(cleanedPunches, usersList, userNameMap);
         const summaries = createDailySummariesFromShiftGroups(shiftGroups);
+        attachRawRowsToSummaries(summaries, datRawHeaders, datCapturedRows, datPunchIdToRowIdx);
 
         resolve({
           isValid: true,

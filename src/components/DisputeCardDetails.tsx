@@ -254,7 +254,7 @@ export const DisputeCardDetails: React.FC<DisputeCardDetailsProps> = ({ dispute 
                     ) : (
                       <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                     )}
-                    Payroll Department
+                    Payroll
                   </span>
                   <span className="text-[10px]">
                     {dispute.payrollApproved

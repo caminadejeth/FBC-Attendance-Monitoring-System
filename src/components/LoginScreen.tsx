@@ -7,7 +7,7 @@ import {
   Hash,
 } from 'lucide-react';
 import { YellowCabPlateLogo, YellowCabCheckerboard } from './YellowCabBrand';
-import { showLoginToast, showErrorAlert } from '../utils/sweetAlerts';
+import { showErrorAlert } from '../utils/sweetAlerts';
 
 interface LoginScreenProps {
   users: User[];
@@ -48,9 +48,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLoginSuccess 
     );
 
     if (matchedUser) {
-      if (matchedUser.role === 'ADMIN') {
-        showLoginToast(matchedUser.name, matchedUser.role);
-      }
       onLoginSuccess(matchedUser);
     } else {
       setLoginError('Invalid User ID or PIN. Please verify your credentials.');

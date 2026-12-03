@@ -15,7 +15,6 @@ export interface DtrExcelRow {
   'Employee ID': string;
   'Employee Name': string;
   Branch: string;
-  Department: string;
   Date: string;
   Day: string;
   'Clock In (Time-In)': string;
@@ -238,7 +237,6 @@ export function buildDtrExcelRowsForUser(
       'Employee ID': user.employeeId,
       'Employee Name': user.name,
       Branch: resolveSummaryBranch(s, allUsers, user),
-      Department: user.department,
       Date: formatDateMDYYYY(s.date),
       Day: s.weekday,
       'Clock In (Time-In)': clockInStr,
@@ -372,7 +370,6 @@ export function exportBulkDtrExcel(options: BulkDtrExportOptions): BulkDtrExport
       'Employee ID': user.employeeId,
       'Employee Name': user.name,
       Branch: branchDisplay,
-      Department: user.department,
       'Pay Period': periodLabel,
       'Total Records': built.rows.length,
       'Days Worked': built.daysWorked,

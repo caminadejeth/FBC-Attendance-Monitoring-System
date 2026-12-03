@@ -504,8 +504,8 @@ export function buildSinglePageDtrHtml(payload: DtrPrintPayload): string {
         <span class="meta-val" style="font-family:monospace;color:#78350f;">${escapeHtml(payload.user.employeeId)}</span>
       </div>
       <div>
-        <span class="meta-label">Branch / Department:</span>
-        <span class="meta-val">${escapeHtml(payload.user.department || payload.user.branch || 'Main Branch')}</span>
+        <span class="meta-label">Branch:</span>
+        <span class="meta-val">${escapeHtml(payload.user.branch || payload.user.department || 'Main Branch')}</span>
       </div>
       <div>
         <span class="meta-label">Official Shift Target:</span>
@@ -728,7 +728,7 @@ export function downloadDtrAsPng(payload: DtrPrintPayload): string {
   const metaCols = [
     { label: 'EMPLOYEE NAME:', val: (payload.user.name || 'Employee').toUpperCase() },
     { label: 'EMPLOYEE ID:', val: payload.user.employeeId || '—' },
-    { label: 'BRANCH / DEPT:', val: payload.user.department || payload.user.branch || 'Main Branch' },
+    { label: 'BRANCH:', val: payload.user.branch || payload.user.department || 'Main Branch' },
     { label: 'OFFICIAL SHIFT:', val: '8.0 Hrs / Flexitime' },
   ];
   const metaColW = contentW / 4;

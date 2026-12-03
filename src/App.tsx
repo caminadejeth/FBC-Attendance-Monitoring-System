@@ -19,12 +19,12 @@ import {
   StoreTicketPriority,
   StoreTicketStatus,
   SyncLog,
+  UploadedBiometricFile,
   User,
   UserRole,
   WarehouseBranchCode,
   WarehouseCategory,
   WarehouseInventoryItem,
-  WorkSchedule,
 } from './types';
 import {
   parseToYYYYMMDD,
@@ -42,7 +42,6 @@ import {
   INITIAL_USERS,
   INITIAL_CTO_REQUESTS,
   INITIAL_CTO_ADJUSTMENTS,
-  INITIAL_SCHEDULES,
   INITIAL_ACTIVITY_LOGS,
 } from './data/mockData';
 import { Header } from './components/Header';
@@ -56,7 +55,7 @@ import { WarehouseInventoryDashboard } from './components/WarehouseInventoryDash
 import { StoreTicketingDashboard } from './components/StoreTicketingDashboard';
 import { GoogleSheetsSyncModal } from './components/GoogleSheetsSyncModal';
 import { buildGoogleSheetsData, syncToGoogleSheets } from './utils/googleSheetsSync';
-import { showAdminAlertToast, showSyncConfirmAlert } from './utils/sweetAlerts';
+import { showSyncConfirmAlert } from './utils/sweetAlerts';
 import {
   ALL_ADMIN_ALERT_CATEGORIES,
   buildAdminAlerts,
@@ -125,9 +124,6 @@ export default function App() {
   );
   const [disputes, setDisputes] = useState<DisputeRequest[]>(() =>
     loadFromStorage<DisputeRequest[]>('fbc_disputes', INITIAL_DISPUTES)
-  );
-  const [schedules, setSchedules] = useState<WorkSchedule[]>(() =>
-    loadFromStorage<WorkSchedule[]>('fbc_schedules', INITIAL_SCHEDULES)
   );
   const [ctoRequests, setCtoRequests] = useState<CtoRequest[]>(() =>
     loadFromStorage<CtoRequest[]>('fbc_cto_requests', INITIAL_CTO_REQUESTS)
@@ -214,7 +210,6 @@ export default function App() {
         : undefined
     );
     const unsubDisputes = subscribeCollection('disputes', INITIAL_DISPUTES, setDisputes);
-    const unsubSchedules = subscribeCollection('schedules', INITIAL_SCHEDULES, setSchedules);
     const unsubCtoReq = subscribeCollection('ctoRequests', INITIAL_CTO_REQUESTS, setCtoRequests);
     const unsubCtoAdj = subscribeCollection('ctoAdjustments', INITIAL_CTO_ADJUSTMENTS, setCtoAdjustments);
     const unsubWarehouseCats = subscribeCollection<WarehouseCategory>('warehouseCategories', [], setWarehouseCategories);
@@ -287,7 +282,6 @@ export default function App() {
       unsubSummaries();
       unsubPunches();
       unsubDisputes();
-      unsubSchedules();
       unsubCtoReq();
       unsubCtoAdj();
       unsubActivity();
@@ -373,24 +367,6 @@ export default function App() {
         return s;
       })
     );
-  };
-
-  const handleSaveSchedule = (updatedSchedule: WorkSchedule) => {
-    saveDocument('schedules', updatedSchedule);
-    logActivity('SCHEDULE_UPDATE', `Updated work schedule roster for ${updatedSchedule.employeeName} (${updatedSchedule.shiftName}).`, 'Schedules');
-    setSchedules((prev) => {
-      const idx = prev.findIndex(
-        (s) =>
-          s.employeeId === updatedSchedule.employeeId &&
-          s.effectiveDate === updatedSchedule.effectiveDate
-      );
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = updatedSchedule;
-        return next;
-      }
-      return [updatedSchedule, ...prev];
-    });
   };
 
   const handleUpdateUserPin = (userId: string, newPin: string) => {
@@ -665,21 +641,7 @@ export default function App() {
 
     if (newlyArrived.length === 0) return;
 
-    // 1. In-app toast notification strictly when Super Admin is signed in
-    if (currentUser?.role === 'ADMIN') {
-      const topAlert = newlyArrived[0];
-      showAdminAlertToast(
-        newlyArrived.length > 1
-          ? `${newlyArrived.length} New Admin Alerts`
-          : topAlert.title,
-        newlyArrived.length > 1
-          ? `${topAlert.title} (+${newlyArrived.length - 1} more)`
-          : topAlert.description,
-        topAlert.severity
-      );
-    }
-
-    // 2. Automatic Super Admin email notification (runs for any logged-in session when enabled)
+    // 1. Automatic Super Admin email notification (runs for any logged-in session when enabled)
     if (!currentUser || !adminEmailConfig.enabled || !adminEmailConfig.recipientEmail) {
       return;
     }
@@ -748,51 +710,18 @@ export default function App() {
     emailedAlertIdSet,
   ]);
 
-  // Alert logged-in Super Admin once per session when near-expiry or expired stock items exist
-  useEffect(() => {
-    if (!currentUser || currentUser.role !== 'ADMIN' || monitoredNearExpiryEntries.length === 0) return;
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const storageKey = `fbc_near_expiry_notified_${currentUser.id}_${todayKey}_${monitoredNearExpiryEntries.length}`;
-    try {
-      if (typeof window !== 'undefined' && window.sessionStorage.getItem(storageKey)) {
-        return;
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-
-    const timer = setTimeout(() => {
-      const expiredCount = monitoredNearExpiryEntries.filter(
-        (e) => e.expiry.status === 'EXPIRED'
-      ).length;
-      const top = monitoredNearExpiryEntries[0];
-      const total = monitoredNearExpiryEntries.length;
-      const title =
-        expiredCount > 0
-          ? `Expired / Near-Expiry Stock Alert (${total})`
-          : `Near-Expiry Stock Alert (${total})`;
-      const text =
-        total === 1
-          ? `${top.item.description} (${top.item.branchName}) · ${top.expiry.label}. Check Warehouse & STR.`
-          : `${top.item.description} (${top.expiry.label}) +${total - 1} more item(s). Check Warehouse & STR.`;
-
-      showAdminAlertToast(title, text, expiredCount > 0 ? 'critical' : 'warning');
-      try {
-        if (typeof window !== 'undefined') {
-          window.sessionStorage.setItem(storageKey, '1');
-        }
-      } catch {
-        // Ignore storage errors
-      }
-    }, 1400);
-
-    return () => clearTimeout(timer);
-  }, [currentUser, monitoredNearExpiryEntries]);
-
-  // Security guard: Only ADMIN role can access activity-logs or overview; BRANCH_MANAGER does not use my-punches; STAFF cannot access my-cto
+  // Security guard: Only ADMIN role can access activity-logs or overview; only ADMIN & PAYROLL can access uploaded-files; schedules removed
   useEffect(() => {
     if (!currentUser) return;
-    if (
+    if (activeTab === 'schedules' || activeTab === 'my-schedule') {
+      setActiveTab(getDefaultTabForRole(currentUser.role));
+    } else if (
+      activeTab === 'uploaded-files' &&
+      currentUser.role !== 'ADMIN' &&
+      currentUser.role !== 'PAYROLL'
+    ) {
+      setActiveTab(getDefaultTabForRole(currentUser.role));
+    } else if (
       currentUser.role !== 'ADMIN' &&
       (activeTab === 'activity-logs' || activeTab === 'overview' || activeTab === 'dashboard')
     ) {
@@ -816,13 +745,50 @@ export default function App() {
   };
 
   // Handle uploaded biometric file processing
-  const handleUploadProcessed = async (newSummaries: AttendanceSummaryDaily[]) => {
-    await saveDocuments('summaries', newSummaries);
-    logActivity('BIOMETRIC_UPLOAD', `Uploaded and processed ${newSummaries.length} biometric attendance summary logs.`, 'Biometrics');
+  const handleUploadProcessed = async (
+    newSummaries: AttendanceSummaryDaily[],
+    uploadMeta?: Partial<UploadedBiometricFile>
+  ) => {
+    const batchId = `upl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const uploadedAt = uploadMeta?.uploadedAt || new Date().toISOString();
+
+    const taggedSummaries: AttendanceSummaryDaily[] = newSummaries.map((s) => ({
+      ...s,
+      uploadedByUserId: s.uploadedByUserId || currentUser?.id,
+      uploadedByName:
+        s.uploadedByName || uploadMeta?.uploadedByName || currentUser?.name || 'System User',
+      uploadedByRole:
+        s.uploadedByRole || uploadMeta?.uploadedByRole || currentUser?.role || 'ADMIN',
+      uploadBatchId: s.uploadBatchId || batchId,
+      ...(uploadMeta?.fileName ? { uploadedFileName: uploadMeta.fileName } : {}),
+      ...(uploadMeta?.fileFormat ? { uploadedFileFormat: uploadMeta.fileFormat } : {}),
+      ...(typeof uploadMeta?.fileSizeBytes === 'number'
+        ? { uploadedFileSizeBytes: uploadMeta.fileSizeBytes }
+        : {}),
+      uploadedAt,
+      ...(typeof uploadMeta?.rawRowsCount === 'number'
+        ? { uploadRawRowsCount: uploadMeta.rawRowsCount }
+        : {}),
+      ...(typeof uploadMeta?.cleanedPunchesCount === 'number'
+        ? { uploadCleanedPunchesCount: uploadMeta.cleanedPunchesCount }
+        : {}),
+      ...(Array.isArray(uploadMeta?.warnings) && uploadMeta.warnings.length > 0
+        ? { uploadWarnings: uploadMeta.warnings }
+        : {}),
+    }));
+
+    await saveDocuments('summaries', taggedSummaries);
+    logActivity(
+      'BIOMETRIC_UPLOAD',
+      `Uploaded and processed ${taggedSummaries.length} biometric attendance summary logs${
+        uploadMeta?.fileName ? ` from ${uploadMeta.fileName}` : ''
+      }.`,
+      'Biometrics'
+    );
     setSummaries((prev) => {
       const map = new Map<string, AttendanceSummaryDaily>();
       prev.forEach((s) => map.set(`${s.employeeId}_${s.date}`, s));
-      newSummaries.forEach((s) => map.set(`${s.employeeId}_${s.date}`, s));
+      taggedSummaries.forEach((s) => map.set(`${s.employeeId}_${s.date}`, s));
       return Array.from(map.values()).sort((a, b) => b.date.localeCompare(a.date));
     });
   };
@@ -3227,7 +3193,6 @@ export default function App() {
         summaries,
         punches,
         disputes,
-        schedules,
         ctoRequests,
         ctoAdjustments,
         activityLogs,
@@ -3302,7 +3267,6 @@ export default function App() {
     await applyCollection('summaries', summaries, setSummaries, cols.summaries);
     await applyCollection('punches', punches, setPunches, cols.punches);
     await applyCollection('disputes', disputes, setDisputes, cols.disputes);
-    await applyCollection('schedules', schedules, setSchedules, cols.schedules);
     await applyCollection('ctoRequests', ctoRequests, setCtoRequests, cols.ctoRequests);
     await applyCollection('ctoAdjustments', ctoAdjustments, setCtoAdjustments, cols.ctoAdjustments);
     await applyCollection('activityLogs', activityLogs, setActivityLogs, cols.activityLogs);
@@ -3514,7 +3478,7 @@ export default function App() {
                           {roleInfo.badge}
                         </span>
                         <span className="text-xs font-bold text-zinc-900/80 uppercase tracking-wider">
-                          LOGGED IN AS: <strong className="text-zinc-950">{currentUser.name}</strong> ({currentUser.position || currentUser.department})
+                          LOGGED IN AS: <strong className="text-zinc-950">{currentUser.name}</strong> ({currentUser.position || currentUser.role})
                         </span>
                       </div>
                       <h2 className="text-xl sm:text-2xl font-black text-zinc-950 tracking-tight mt-0.5 uppercase">
@@ -3578,14 +3542,13 @@ export default function App() {
               <>
                 {currentUser.role === 'ADMIN' && (
                   <AdminDashboard
+                    currentUser={currentUser}
                     users={users}
                     summaries={summaries}
                     disputes={disputes}
                     punches={punches}
                     ctoRequests={ctoRequests}
                     ctoAdjustments={ctoAdjustments}
-                    schedules={schedules}
-                    onSaveSchedule={handleSaveSchedule}
                     onUploadProcessed={handleUploadProcessed}
                     onUpdateSummaryAnomaly={handleUpdateSummaryAnomaly}
                     onApproveDispute={handleApproveDispute}
@@ -3632,7 +3595,6 @@ export default function App() {
                     disputes={disputes}
                     ctoRequests={ctoRequests}
                     ctoAdjustments={ctoAdjustments}
-                    schedules={schedules}
                     onUpdateSummaryAnomaly={handleUpdateSummaryAnomaly}
                     onSubmitDispute={handleSubmitDispute}
                     onSubmitCtoRequest={handleSubmitCtoRequest}
@@ -3651,8 +3613,6 @@ export default function App() {
                     punches={punches}
                     ctoRequests={ctoRequests}
                     ctoAdjustments={ctoAdjustments}
-                    schedules={schedules}
-                    onSaveSchedule={handleSaveSchedule}
                     onUploadProcessed={handleUploadProcessed}
                     onUpdateSummaryAnomaly={handleUpdateSummaryAnomaly}
                     onApproveDispute={handleApproveDispute}
@@ -3677,8 +3637,6 @@ export default function App() {
                     punches={punches}
                     ctoRequests={ctoRequests}
                     ctoAdjustments={ctoAdjustments}
-                    schedules={schedules}
-                    onSaveSchedule={handleSaveSchedule}
                     onUploadProcessed={handleUploadProcessed}
                     onUpdateSummaryAnomaly={handleUpdateSummaryAnomaly}
                     onApproveDispute={handleApproveDispute}

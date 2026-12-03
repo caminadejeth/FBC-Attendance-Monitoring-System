@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { ActivityLog, AttendanceSummaryDaily, CtoManualAdjustment, CtoRequest, DisputeRequest, User, WorkSchedule } from '../types';
+import { ActivityLog, AttendanceSummaryDaily, CtoManualAdjustment, CtoRequest, DisputeRequest, User } from '../types';
 import { getUserCtoStats } from '../utils/ctoHelper';
 import { PersonalPunchesTable } from './PersonalPunchesTable';
-import { WorkScheduleManager } from './WorkScheduleManager';
 import { CtoLeaveDashboard } from './CtoLeaveDashboard';
 import { TimeAdjustmentModal } from './TimeAdjustmentModal';
 import { DisputeCardDetails } from './DisputeCardDetails';
@@ -16,19 +15,11 @@ import { resolveSummaryBranch } from '../utils/timeFormatters';
 import * as XLSX from 'xlsx';
 import {
   Clock,
-  Calendar,
-  AlertCircle,
   FileSpreadsheet,
   FileText,
   PlusCircle,
   CheckCircle2,
   AlertTriangle,
-  Send,
-  X,
-  TrendingUp,
-  CalendarDays,
-  Briefcase,
-  Building2,
 } from 'lucide-react';
 
 interface StaffDashboardProps {
@@ -38,7 +29,6 @@ interface StaffDashboardProps {
   disputes: DisputeRequest[];
   ctoRequests: CtoRequest[];
   ctoAdjustments: CtoManualAdjustment[];
-  schedules?: WorkSchedule[];
   onUpdateSummaryAnomaly?: (summaryId: string, newNote: string) => void;
   onSubmitDispute: (dispute: Omit<DisputeRequest, 'id' | 'status' | 'submittedAt'>) => void;
   onSubmitCtoRequest: (req: Omit<CtoRequest, 'id' | 'status' | 'submittedAt'>) => void;
@@ -54,7 +44,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   disputes,
   ctoRequests,
   ctoAdjustments,
-  schedules = [],
   onUpdateSummaryAnomaly,
   onSubmitDispute,
   onSubmitCtoRequest,
@@ -62,21 +51,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   onClearActivityLogs,
   activeTab,
 }) => {
-  // Find staff member's assigned work schedule
-  const mySchedule = schedules.find((s) => s.employeeId === currentUser.employeeId) || {
-    id: `default-${currentUser.employeeId}`,
-    employeeId: currentUser.employeeId,
-    employeeName: currentUser.name,
-    department: currentUser.department,
-    shiftName: 'Regular Day Shift',
-    startTime: '08:00',
-    endTime: '17:00',
-    workDays: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
-    effectiveDate: '2026-01-01',
-    notes: 'Default branch operational shift',
-    updatedAt: '2026-01-01 08:00:00',
-    updatedBy: 'Branch Manager',
-  };
   // Filter summaries & disputes strictly for THIS staff member
   const mySummaries = summaries.filter((s) => s.employeeId === currentUser.employeeId);
   const myDisputes = disputes.filter((d) => d.employeeId === currentUser.employeeId);
@@ -241,20 +215,6 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               <div className="text-xl font-extrabold text-amber-800 mt-1">-{totalUndertime.toFixed(1)} hrs</div>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* MY ASSIGNED WORK SCHEDULE IN TABULAR ROSTER FORM */}
-      {(activeTab === 'my-schedule' || activeTab === 'all') && (
-        <div className="space-y-4">
-          <WorkScheduleManager
-            currentUser={currentUser}
-            users={users.length > 0 ? users : [currentUser]}
-            schedules={schedules}
-            ctoRequests={ctoRequests}
-            summaries={summaries}
-            isReadOnly={true}
-          />
         </div>
       )}
 

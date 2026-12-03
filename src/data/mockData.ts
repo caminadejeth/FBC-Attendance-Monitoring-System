@@ -6,7 +6,6 @@ import {
   CtoRequest,
   DisputeRequest,
   User,
-  WorkSchedule,
 } from '../types';
 
 export const INITIAL_USERS: User[] = [
@@ -38,8 +37,6 @@ export const INITIAL_DISPUTES: DisputeRequest[] = [];
 export const INITIAL_CTO_REQUESTS: CtoRequest[] = [];
 
 export const INITIAL_CTO_ADJUSTMENTS: CtoManualAdjustment[] = [];
-
-export const INITIAL_SCHEDULES: WorkSchedule[] = [];
 
 export const INITIAL_ACTIVITY_LOGS: ActivityLog[] = [
   {

@@ -497,7 +497,7 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
             >
               <Download className="w-4 h-4 text-emerald-700" /> Export Excel
             </button>
-            {currentUser?.role !== 'STAFF' && (
+            {(currentUser?.role === 'ADMIN' || currentUser?.role === 'PAYROLL') && (
               <button
                 type="button"
                 onClick={() => setShowBulkExportModal(true)}
@@ -577,7 +577,11 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
                         </div>
                         <div>
                           <div className="text-xs font-bold text-gray-900">{user.name}</div>
-                          <div className="text-[10px] text-gray-500">{user.department} • {user.position}</div>
+                          <div className="text-[10px] text-gray-500">
+                            {!isPlaceholderBranch(user.branch)
+                              ? `${user.branch} • ${user.position}`
+                              : user.position || user.role}
+                          </div>
                         </div>
                       </div>
                       <span className="font-mono text-[11px] font-bold text-gray-600 bg-gray-100 px-2 py-0.5 rounded border border-gray-200">
@@ -702,9 +706,9 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
           </div>
 
           <div>
-            <span className="text-[10px] uppercase font-black text-gray-500 tracking-wider block">Branch / Department:</span>
+            <span className="text-[10px] uppercase font-black text-gray-500 tracking-wider block">Branch:</span>
             <span className="text-xs sm:text-sm font-bold text-zinc-800">
-              {selectedUser.department || selectedUser.branch || 'Main Branch'}
+              {selectedUser.branch || selectedUser.department || 'Main Branch'}
             </span>
           </div>
 
@@ -1120,7 +1124,7 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
         </div>
       )}
       {/* BULK DTR EXPORT EXCEL MODAL */}
-      {showBulkExportModal && (
+      {showBulkExportModal && (currentUser?.role === 'ADMIN' || currentUser?.role === 'PAYROLL') && (
         <div className="fixed inset-0 z-50 bg-zinc-950/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
           <div className="bg-white w-full max-w-lg rounded-2xl border-2 border-zinc-950 shadow-2xl overflow-hidden">
             <div className="bg-zinc-950 text-white px-5 py-3.5 flex items-center justify-between">
@@ -1190,17 +1194,17 @@ export const EmployeeDtrSheet: React.FC<EmployeeDtrSheetProps> = ({
                 </div>
               </div>
 
-              {/* Branch / Department Filter */}
+              {/* Branch Filter */}
               <div>
                 <label className="block text-xs font-black uppercase tracking-wider text-zinc-700 mb-1">
-                  Branch / Department Scope
+                  Branch Scope
                 </label>
                 <select
                   value={bulkBranchFilter}
                   onChange={(e) => setBulkBranchFilter(e.target.value)}
                   className="w-full px-3 py-2 border border-gray-300 rounded-xl text-xs font-bold text-gray-900 bg-white focus:ring-2 focus:ring-amber-400 focus:outline-none"
                 >
-                  <option value="ALL">All Branches / Departments ({activeUsers.length} active)</option>
+                  <option value="ALL">All Branches ({activeUsers.length} active)</option>
                   {availableBranchesForBulk.map((b) => (
                     <option key={b} value={b}>
                       {b}

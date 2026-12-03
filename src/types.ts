@@ -10,7 +10,7 @@ export interface User {
   email: string;
   pin: string;
   role: UserRole;
-  department: string;
+  department?: string;
   branch?: string;
   position: string;
   hourlyRate: number;
@@ -62,7 +62,7 @@ export interface AttendanceSummaryDaily {
   id: string;
   employeeId: string;
   employeeName: string;
-  department: string;
+  department?: string;
   date: string; // YYYY-MM-DD
   weekday: string;
   firstIn: string | null; // YYYY-MM-DD HH:mm:ss or HH:mm
@@ -82,7 +82,20 @@ export interface AttendanceSummaryDaily {
   adjustmentNote?: string;
   adjustedFields?: string[];
   uploadedByUserId?: string;
+  uploadedByName?: string;
+  uploadedByRole?: string;
   branch?: string;
+  uploadBatchId?: string;
+  uploadedFileName?: string;
+  uploadedFileFormat?: 'XLS' | 'XLSX' | 'DAT' | 'TXT';
+  uploadedFileSizeBytes?: number;
+  uploadedAt?: string;
+  uploadRawRowsCount?: number;
+  uploadCleanedPunchesCount?: number;
+  uploadWarnings?: string[];
+  uploadRawHeaders?: string[];
+  rawUploadRows?: Record<string, string | number>[];
+  uploadExtraRawRows?: Record<string, string | number>[];
 }
 
 export type CtoStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -93,7 +106,7 @@ export interface CtoRequest {
   id: string;
   employeeId: string;
   employeeName: string;
-  department: string;
+  department?: string;
   branch?: string;
   date: string; // YYYY-MM-DD
   hoursRequested: number; // e.g. 8.0 for leave, or 1.5 for CTO credit
@@ -191,7 +204,7 @@ export interface DisputeRequest {
 export interface PayrollPeriodSummary {
   employeeId: string;
   employeeName: string;
-  department: string;
+  department?: string;
   startDate: string;
   endDate: string;
   daysWorked: number;
@@ -248,23 +261,6 @@ export interface SyncLog {
   status: 'SUCCESS' | 'FAILED';
   sheetUrl: string;
   message: string;
-}
-
-export interface WorkSchedule {
-  id: string;
-  employeeId: string;
-  employeeName: string;
-  department: string;
-  branch?: string;
-  shiftName: string; // e.g. "Regular Day Shift", "Morning Shift", "Evening Shift"
-  startTime: string; // HH:mm
-  endTime: string;   // HH:mm
-  workDays: string[]; // e.g. ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-  dailyShifts?: Record<string, { startTime: string; endTime: string; isOff: boolean; branch?: string }>;
-  effectiveDate?: string; // YYYY-MM-DD
-  notes?: string;
-  updatedAt: string;
-  updatedBy: string;
 }
 
 // Warehouse Inventory Management & Stock Transfers (STR) Types
@@ -498,4 +494,25 @@ export interface AdminEmailSettings {
   lastSentSummary?: string;
   updatedAt: string;
   updatedBy?: string;
+}
+
+export interface UploadedBiometricFile {
+  id: string;
+  fileName: string;
+  fileFormat: 'XLS' | 'XLSX' | 'DAT' | 'TXT';
+  fileSizeBytes: number;
+  uploadedAt: string;
+  uploadedByUserId?: string;
+  uploadedByName: string;
+  uploadedByRole: UserRole | string;
+  branch: string;
+  branches: string[];
+  rawRowsCount: number;
+  cleanedPunchesCount: number;
+  summariesCount: number;
+  employeeCount: number;
+  dateStart?: string;
+  dateEnd?: string;
+  warnings?: string[];
+  summaryIds: string[];
 }

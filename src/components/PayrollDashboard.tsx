@@ -4,8 +4,8 @@ import { TimeAdjustmentModal } from './TimeAdjustmentModal';
 import { ZktecoDatUploader } from './ZktecoDatUploader';
 import { EmployeeDtrSheet } from './EmployeeDtrSheet';
 import { DisputeCardDetails } from './DisputeCardDetails';
-import { WorkScheduleManager } from './WorkScheduleManager';
-import { AttendanceSummaryDaily, CtoManualAdjustment, CtoRequest, User, BiometricPunch, DisputeRequest, WorkSchedule, ActivityLog } from '../types';
+import { UploadedFilesViewer } from './UploadedFilesViewer';
+import { AttendanceSummaryDaily, CtoManualAdjustment, CtoRequest, User, BiometricPunch, DisputeRequest, ActivityLog, UploadedBiometricFile } from '../types';
 import { buildGoogleSheetsData } from '../utils/googleSheetsSync';
 import { getUserCtoStats } from '../utils/ctoHelper';
 import { formatDateMDYY, formatDateMDYYYY, formatDateWithDay, formatTime12Hr, getFilteredSummariesWithAbsents, getBreakTimes, calculateGrossHours, formatRealtimeTimestamp, resolveSummaryBranch } from '../utils/timeFormatters';
@@ -64,9 +64,7 @@ interface PayrollDashboardProps {
   punches: BiometricPunch[];
   ctoRequests: CtoRequest[];
   ctoAdjustments: CtoManualAdjustment[];
-  schedules?: WorkSchedule[];
-  onSaveSchedule?: (schedule: WorkSchedule) => void;
-  onUploadProcessed?: (newSummaries: AttendanceSummaryDaily[]) => void;
+  onUploadProcessed?: (newSummaries: AttendanceSummaryDaily[], uploadMeta?: Partial<UploadedBiometricFile>) => void;
   onUpdateSummaryAnomaly?: (summaryId: string, newNote: string) => void;
   onApproveDispute?: (id: string, notes?: string, role?: 'MANAGER' | 'PAYROLL' | 'ADMIN') => void;
   onRejectDispute?: (id: string, notes?: string) => void;
@@ -88,8 +86,6 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
   punches,
   ctoRequests,
   ctoAdjustments,
-  schedules = [],
-  onSaveSchedule = () => {},
   onUploadProcessed,
   onUpdateSummaryAnomaly,
   onApproveDispute,
@@ -103,7 +99,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
   onClearActivityLogs,
   activeTab,
 }) => {
-  // File upload state for Payroll department
+  // File upload state for Payroll
   const [isProcessing, setIsProcessing] = useState(false);
   const [uploadMessage, setUploadMessage] = useState<{
     type: 'success' | 'error' | 'warning';
@@ -115,7 +111,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
   // Pay Period Filters - Default to ALL so all uploaded biometric logs are shown
   const [payPeriodStart, setPayPeriodStart] = useState<string>('');
   const [payPeriodEnd, setPayPeriodEnd] = useState<string>('');
-  const [selectedDept, setSelectedDept] = useState<string>('ALL');
+  const [selectedBranch, setSelectedBranch] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [activePreset, setActivePreset] = useState<string>('ALL');
 
@@ -218,7 +214,17 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
 
     if (result.isValid) {
       if (onUploadProcessed) {
-        onUploadProcessed(result.summaries);
+        const ext = file.name.split('.').pop()?.toUpperCase();
+        const fileFormat: UploadedBiometricFile['fileFormat'] =
+          ext === 'XLSX' ? 'XLSX' : 'XLS';
+        onUploadProcessed(result.summaries, {
+          fileName: file.name,
+          fileFormat,
+          fileSizeBytes: file.size,
+          rawRowsCount: result.rawRowsCount,
+          cleanedPunchesCount: result.cleanedPunchesCount,
+          warnings: result.warnings,
+        });
       }
       // Ensure all uploaded logs are displayed immediately without date filter clipping
       setActivePreset('ALL');
@@ -275,7 +281,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
       amount: finalAmount,
       type: adjustmentType,
       reason: adjustmentReason,
-      adjustedBy: 'Payroll Department',
+      adjustedBy: currentUser?.name || 'Payroll',
     });
 
     yellowCabSwal.fire({
@@ -310,16 +316,15 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
   const filteredSummaries = rangeSummaries.filter((s) => {
     const empUser = findUserForSummary(s.employeeId);
     const resolvedBranch = resolveSummaryBranch(s, users, empUser);
-    const inDept =
-      selectedDept === 'ALL' ||
-      resolvedBranch === selectedDept ||
-      empUser?.department === selectedDept ||
-      s.department === selectedDept;
+    const inBranch =
+      selectedBranch === 'ALL' ||
+      resolvedBranch === selectedBranch ||
+      s.branch === selectedBranch;
     const q = searchTerm.toLowerCase();
     const matchesSearch =
       (s.employeeName || '').toLowerCase().includes(q) ||
       (s.employeeId || '').toLowerCase().includes(q);
-    return inDept && matchesSearch;
+    return inBranch && matchesSearch;
   });
 
   // Calculate aggregated payroll per employee
@@ -358,23 +363,23 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
     showExportToast(filename);
   };
 
-  const departments = Array.from(new Set(users.map((u) => u.department)));
+  const branchOptions = Array.from(
+    new Set(
+      rangeSummaries
+        .map((s) => resolveSummaryBranch(s, users, findUserForSummary(s.employeeId)))
+        .filter((b): b is string => Boolean(b))
+    )
+  ).sort((a, b) => a.localeCompare(b));
 
   return (
     <div className="space-y-6">
-      {/* WORK SCHEDULE ROSTER TAB FOR PAYROLL */}
-      {activeTab === 'schedules' && (
-        <div className="space-y-6">
-          <WorkScheduleManager
-            currentUser={currentUser || users[0]}
-            users={users}
-            schedules={schedules}
-            ctoRequests={ctoRequests}
-            summaries={summaries}
-            onSaveSchedule={onSaveSchedule}
-            isReadOnly={true}
-          />
-        </div>
+      {/* UPLOADED BIOMETRIC FILES & LOG DETAILS FOR PAYROLL */}
+      {activeTab === 'uploaded-files' && (
+        <UploadedFilesViewer
+          users={users}
+          summaries={summaries}
+          disputes={disputes}
+        />
       )}
 
       {/* EMPLOYEE DTR LOGS SHEET TEMPLATE SECTION */}
@@ -384,7 +389,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
           summaries={summaries}
           disputes={disputes}
           punches={punches}
-          currentUser={currentUser}
+          currentUser={currentUser || users.find((u) => u.role === 'PAYROLL')}
         />
       )}
 
@@ -520,19 +525,19 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
       )}
 
       {/* PAYROLL FILTER & EXPORT TOOLBAR */}
-      {activeTab !== 'dtr-logs' && activeTab !== 'schedules' && (
+      {activeTab !== 'dtr-logs' && activeTab !== 'uploaded-files' && (
         <div className="bg-white rounded-2xl border border-[#D3D8C8] p-4 shadow-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3 flex-1">
               <select
-                value={selectedDept}
-                onChange={(e) => setSelectedDept(e.target.value)}
+                value={selectedBranch}
+                onChange={(e) => setSelectedBranch(e.target.value)}
                 className="px-3 py-2 border border-gray-300 rounded-xl text-xs font-bold text-gray-700 bg-white focus:ring-2 focus:ring-amber-400 focus:outline-none"
               >
-                <option value="ALL">All Departments</option>
-                {departments.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
+                <option value="ALL">All Branches</option>
+                {branchOptions.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
                   </option>
                 ))}
               </select>
@@ -861,7 +866,6 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                           </td>
                           <td className="px-2.5 py-2">
                             <div className="font-bold text-[#2C3524] text-xs">{s.employeeName}</div>
-                            <div className="text-[10px] text-gray-400 font-medium">{empUser?.department || s.department}</div>
                           </td>
                           <td className="px-2.5 py-2 whitespace-nowrap">
                             <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
@@ -1046,7 +1050,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                   Pending CTO Requests ({pendingCtoRequests.length})
                 </h3>
               </div>
-              <span className="text-[11px] text-zinc-500 font-bold">Action Required by Payroll Dept</span>
+              <span className="text-[11px] text-zinc-500 font-bold">Action Required by Payroll</span>
             </div>
 
             {pendingCtoRequests.length === 0 ? (
@@ -1082,7 +1086,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                           <span className="font-black text-xs text-zinc-950">{req.employeeName}</span>
                           <span className="text-xs font-mono font-bold text-zinc-500">({req.employeeId})</span>
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-zinc-200 text-zinc-950">
-                            {req.department}
+                            {req.branch || req.department || 'Main Branch'}
                           </span>
 
                           {/* Dual Approval Indicators */}
@@ -1138,7 +1142,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                           onClick={async () => {
                             const result = await showConfirmCtoActionAlert('APPROVE', req.employeeName, req.hoursRequested, req.date);
                             if (result.isConfirmed) {
-                              onApproveCtoRequest(req.id, result.value || 'Approved by Payroll Department');
+                              onApproveCtoRequest(req.id, result.value || 'Approved by Payroll');
                               showSuccessAlert(
                                 `CTO ${isCredit ? 'Credit' : 'Leave'} Approved`,
                                 `Approved ${req.hoursRequested}h CTO ${isCredit ? 'credit' : 'leave'} for ${req.employeeName} on ${req.date}`
@@ -1195,7 +1199,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-bold text-sm text-zinc-950 truncate">{u.name}</div>
-                        <div className="text-[11px] font-mono text-zinc-500">{u.employeeId} · {u.department}</div>
+                        <div className="text-[11px] font-mono text-zinc-500">{u.employeeId}</div>
                       </div>
                       <span className="bg-amber-100 text-amber-950 px-2.5 py-0.5 rounded-full border border-amber-300 font-mono font-black text-xs whitespace-nowrap shrink-0">
                         {stats.availableBalance.toFixed(1)} hrs
@@ -1236,7 +1240,6 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                 <thead className="bg-zinc-900 text-amber-400 font-extrabold uppercase text-[10px] tracking-wider">
                   <tr>
                     <th className="p-3">Employee</th>
-                    <th className="p-3">Department</th>
                     <th className="p-3 text-center">Earned (Logs)</th>
                     <th className="p-3 text-center">Manual Adj.</th>
                     <th className="p-3 text-center">Used (Approved)</th>
@@ -1253,7 +1256,6 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                           <div>{u.name}</div>
                           <div className="text-[10px] text-zinc-500 font-mono">{u.employeeId}</div>
                         </td>
-                        <td className="p-3">{u.department}</td>
                         <td className="p-3 text-center font-mono font-bold text-zinc-700">
                           +{stats.earnedFromAttendance.toFixed(1)} h
                         </td>
@@ -1567,7 +1569,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                     onChange={(e) => setDisputeBranchFilter(e.target.value)}
                     className="bg-zinc-50 border border-zinc-300 text-zinc-900 text-xs rounded-xl p-2 font-bold focus:ring-2 focus:ring-amber-400 focus:outline-none"
                   >
-                    <option value="ALL">All Branches / Departments</option>
+                    <option value="ALL">All Branches</option>
                     {availableBranches.map((b) => (
                       <option key={b} value={b}>
                         {b}
@@ -1680,7 +1682,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                               onClick={async () => {
                                 const result = await showConfirmDisputeAction('APPROVE', d.employeeName, d.date);
                                 if (result.isConfirmed) {
-                                  onApproveDispute(d.id, result.value || 'Approved by Payroll Department', 'PAYROLL');
+                                  onApproveDispute(d.id, result.value || 'Approved by Payroll', 'PAYROLL');
                                   if (d.managerApproved) {
                                     showSuccessAlert(
                                       'Time Adjustment Fully Approved!',
@@ -1696,7 +1698,7 @@ export const PayrollDashboard: React.FC<PayrollDashboardProps> = ({
                               }}
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
                             >
-                              <Check className="w-3.5 h-3.5" /> Approve (Payroll Dept)
+                              <Check className="w-3.5 h-3.5" /> Approve (Payroll)
                             </button>
                           </>
                         )}

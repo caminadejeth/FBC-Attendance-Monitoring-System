@@ -193,7 +193,7 @@ export const TimeAdjustmentModal: React.FC<TimeAdjustmentModalProps> = ({
             >
               {users.map((u) => (
                 <option key={u.id} value={u.employeeId}>
-                  {u.name} ({u.employeeId}) — {u.department} ({u.role})
+                  {u.name} ({u.employeeId}) — {u.role}
                 </option>
               ))}
             </select>

@@ -248,9 +248,6 @@ export function sortItemsByCollection<T extends { id: string }>(
     if (colName === 'summaries') {
       return (b.date || '').localeCompare(a.date || '');
     }
-    if (colName === 'schedules') {
-      return (b.effectiveDate || '').localeCompare(a.effectiveDate || '');
-    }
     if (colName === 'users') {
       return (a.name || '').localeCompare(b.name || '');
     }

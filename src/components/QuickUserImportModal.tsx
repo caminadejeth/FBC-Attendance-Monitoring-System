@@ -65,7 +65,7 @@ export const downloadUserImportTemplate = () => {
       'Last Name': 'Cruz',
       'Email': 'juan.cruz@fbcrestaurants.com',
       'Role': 'STAFF',
-      'Department': 'YC Ayala',
+      'Branch': 'YC Ayala',
       'Position': 'Kitchen Crew',
       'Passcode PIN': '1234',
       'Date Hired': new Date().toISOString().split('T')[0],
@@ -78,7 +78,7 @@ export const downloadUserImportTemplate = () => {
       'Last Name': 'Santos',
       'Email': 'maria.santos@fbcrestaurants.com',
       'Role': 'SHIFT_MANAGER',
-      'Department': 'YC Ebloc',
+      'Branch': 'YC Ebloc',
       'Position': 'Shift Leader',
       'Passcode PIN': '5678',
       'Date Hired': new Date().toISOString().split('T')[0],
@@ -91,7 +91,7 @@ export const downloadUserImportTemplate = () => {
       'Last Name': 'Reyes',
       'Email': 'alex.reyes@fbcrestaurants.com',
       'Role': 'BRANCH_MANAGER',
-      'Department': 'YC Banilad',
+      'Branch': 'YC Banilad',
       'Position': 'Branch Manager',
       'Passcode PIN': '9012',
       'Date Hired': new Date().toISOString().split('T')[0],
@@ -108,7 +108,7 @@ export const downloadUserImportTemplate = () => {
     { wch: 15 }, // Last Name
     { wch: 30 }, // Email
     { wch: 16 }, // Role
-    { wch: 18 }, // Dept
+    { wch: 18 }, // Branch
     { wch: 18 }, // Position
     { wch: 14 }, // PIN
     { wch: 14 }, // Date Hired
@@ -128,7 +128,7 @@ export const exportUsersToExcel = (users: User[]) => {
     'Last Name': u.lastName || u.name.split(' ').slice(1).join(' ') || '',
     'Email': u.email || '',
     'Role': u.role,
-    'Department': u.department,
+    'Branch': u.branch || u.department || '',
     'Position': u.position,
     'Passcode PIN': u.pin,
     'Date Hired': u.dateHired || '',
@@ -428,7 +428,7 @@ export const QuickUserImportModal: React.FC<QuickUserImportModalProps> = ({
           : 'STAFF';
 
         const department = String(
-          row['Department'] || row['Branch'] || 'YC Ayala'
+          row['Branch'] || row['Department'] || 'YC Ayala'
         ).trim();
 
         const position = String(
@@ -761,7 +761,7 @@ export const QuickUserImportModal: React.FC<QuickUserImportModalProps> = ({
                       </div>
                     </div>
                     <div>
-                      <label className="block text-[10px] font-bold uppercase text-gray-500 mb-0.5">Branch / Dept</label>
+                      <label className="block text-[10px] font-bold uppercase text-gray-500 mb-0.5">Branch</label>
                       {row.role === 'STAFF' || row.role === 'SHIFT_MANAGER' ? (
                         <div className="w-full px-2 py-1.5 border border-amber-200 bg-amber-50/60 rounded-lg text-[11px] font-semibold text-amber-900">
                           ⚡ No fixed branch (Assigned per shift)
@@ -795,7 +795,7 @@ export const QuickUserImportModal: React.FC<QuickUserImportModalProps> = ({
                     <th className="p-2.5">First Name *</th>
                     <th className="p-2.5">Last Name *</th>
                     <th className="p-2.5 w-32">Role</th>
-                    <th className="p-2.5 w-36">Branch / Dept</th>
+                    <th className="p-2.5 w-36">Branch</th>
                     <th className="p-2.5 w-32">Position</th>
                     <th className="p-2.5 w-28">PIN *</th>
                     <th className="p-2.5 w-10 text-center">Action</th>
@@ -1100,7 +1100,7 @@ export const QuickUserImportModal: React.FC<QuickUserImportModalProps> = ({
                         <th className="p-2.5">Emp ID</th>
                         <th className="p-2.5">Name</th>
                         <th className="p-2.5">Role</th>
-                        <th className="p-2.5">Branch / Dept</th>
+                        <th className="p-2.5">Branch</th>
                         <th className="p-2.5">Position</th>
                         <th className="p-2.5">PIN</th>
                         <th className="p-2.5">Import Status</th>

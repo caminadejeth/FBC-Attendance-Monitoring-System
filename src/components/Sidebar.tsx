@@ -17,7 +17,7 @@ import {
   Shield,
   UserCheck,
   Building2,
-  CalendarDays,
+  FolderOpen,
   PanelLeftClose,
   PanelLeftOpen,
   KeyRound,
@@ -181,10 +181,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             description: 'YC Ramos,Banilad,Ayala,SM Seaside',
           },
           {
-            id: 'schedules',
-            label: 'Work Schedule Roster',
-            icon: CalendarDays,
-            description: 'Manage employee shift schedules',
+            id: 'uploaded-files',
+            label: 'Uploaded Files & Logs',
+            icon: FolderOpen,
+            description: 'View uploaded .XLS/.DAT files & branch logs',
           },
           {
             id: 'disputes',
@@ -245,12 +245,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             description: 'Approve or reject employee time forms',
           },
           {
-            id: 'schedules',
-            label: 'Work Schedule Roster',
-            icon: CalendarDays,
-            description: 'Assign staff & manager shift hours',
-          },
-          {
             id: 'upload',
             label: 'Upload ZKTeco Excel',
             icon: Upload,
@@ -305,10 +299,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             description: 'Uploaded biometric daily records',
           },
           {
-            id: 'schedules',
-            label: 'Work Schedule Roster',
-            icon: CalendarDays,
-            description: 'View employee shift schedules & advance rosters',
+            id: 'uploaded-files',
+            label: 'Uploaded Files & Logs',
+            icon: FolderOpen,
+            description: 'View uploaded .XLS/.DAT files & branch logs',
           },
           {
             id: 'disputes',
@@ -360,12 +354,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             description: 'Daily 8h Flexitime progress',
           },
           {
-            id: 'my-schedule',
-            label: 'My Work Schedule',
-            icon: CalendarDays,
-            description: 'Assigned shift & duty days',
-          },
-          {
             id: 'my-disputes',
             label: 'File / View Disputes',
             icon: AlertCircle,
@@ -400,12 +388,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             label: 'My Punches & Hours',
             icon: Clock,
             description: 'Daily 8h Flexitime progress',
-          },
-          {
-            id: 'my-schedule',
-            label: 'My Work Schedule',
-            icon: CalendarDays,
-            description: 'Assigned shift & duty days',
           },
           {
             id: 'my-disputes',
@@ -538,7 +520,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
 
               <div className="mt-2.5 pt-2 border-t border-zinc-800/80 flex items-center justify-between text-[10px] text-zinc-400">
-                <span className="font-medium truncate max-w-[130px]">Position: <strong className="text-zinc-200">{currentUser.position || currentUser.department}</strong></span>
+                <span className="font-medium truncate max-w-[130px]">Position: <strong className="text-zinc-200">{currentUser.position || currentUser.role}</strong></span>
                 <button
                   type="button"
                   onClick={() => {

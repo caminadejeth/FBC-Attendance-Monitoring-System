@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { User, AttendanceSummaryDaily } from '../types';
+import { User, AttendanceSummaryDaily, UploadedBiometricFile } from '../types';
 import {
   parseAndCleanBiometricDat,
   generateSampleBiometricDat,
@@ -29,7 +29,10 @@ import {
 interface ZktecoDatUploaderProps {
   users: User[];
   currentUser?: User;
-  onUploadProcessed: (newSummaries: AttendanceSummaryDaily[]) => void;
+  onUploadProcessed: (
+    newSummaries: AttendanceSummaryDaily[],
+    uploadMeta?: Partial<UploadedBiometricFile>
+  ) => void;
 }
 
 export const ZktecoDatUploader: React.FC<ZktecoDatUploaderProps> = ({
@@ -90,7 +93,16 @@ export const ZktecoDatUploader: React.FC<ZktecoDatUploaderProps> = ({
           branch: resolvedBranch,
         };
       });
-      onUploadProcessed(taggedSummaries);
+      const ext = file.name.split('.').pop()?.toUpperCase();
+      const fileFormat: UploadedBiometricFile['fileFormat'] = ext === 'TXT' ? 'TXT' : 'DAT';
+      onUploadProcessed(taggedSummaries, {
+        fileName: file.name,
+        fileFormat,
+        fileSizeBytes: file.size,
+        rawRowsCount: result.rawRowsCount,
+        cleanedPunchesCount: result.cleanedPunchesCount,
+        warnings: result.warnings,
+      });
       setLastParsedSummaries(taggedSummaries);
 
       setUploadMessage({

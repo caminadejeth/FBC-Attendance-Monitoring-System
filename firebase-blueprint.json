@@ -51,7 +51,21 @@
         "punches": { "type": "array", "items": { "type": "object" } },
         "isAdjusted": { "type": "boolean" },
         "adjustmentNote": { "type": "string" },
-        "adjustedFields": { "type": "array", "items": { "type": "string" } }
+        "adjustedFields": { "type": "array", "items": { "type": "string" } },
+        "uploadedByUserId": { "type": "string" },
+        "uploadedByName": { "type": "string" },
+        "uploadedByRole": { "type": "string" },
+        "uploadBatchId": { "type": "string" },
+        "uploadedFileName": { "type": "string" },
+        "uploadedFileFormat": { "type": "string" },
+        "uploadedFileSizeBytes": { "type": "number" },
+        "uploadedAt": { "type": "string" },
+        "uploadRawRowsCount": { "type": "number" },
+        "uploadCleanedPunchesCount": { "type": "number" },
+        "uploadWarnings": { "type": "array", "items": { "type": "string" } },
+        "uploadRawHeaders": { "type": "array", "items": { "type": "string" } },
+        "rawUploadRows": { "type": "array", "items": { "type": "object" } },
+        "uploadExtraRawRows": { "type": "array", "items": { "type": "object" } }
       },
       "required": ["id", "employeeId", "date"]
     },
@@ -104,26 +118,6 @@
         "preApprovalSummarySnapshot": { "type": "object" }
       },
       "required": ["id", "employeeId", "reason", "status"]
-    },
-    "schedules": {
-      "title": "WorkSchedule",
-      "description": "Work schedule rosters",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "employeeId": { "type": "string" },
-        "employeeName": { "type": "string" },
-        "department": { "type": "string" },
-        "branch": { "type": "string" },
-        "shiftName": { "type": "string" },
-        "startTime": { "type": "string" },
-        "endTime": { "type": "string" },
-        "workDays": { "type": "array", "items": { "type": "string" } },
-        "effectiveDate": { "type": "string" },
-        "updatedAt": { "type": "string" },
-        "updatedBy": { "type": "string" }
-      },
-      "required": ["id", "employeeId"]
     },
     "ctoRequests": {
       "title": "CtoRequest",
@@ -370,10 +364,6 @@
     "/disputes/{disputeId}": {
       "schema": { "$ref": "#/entities/disputes" },
       "description": "Employee time adjustment and punch disputes"
-    },
-    "/schedules/{scheduleId}": {
-      "schema": { "$ref": "#/entities/schedules" },
-      "description": "Employee work schedule rosters"
     },
     "/ctoRequests/{ctoRequestId}": {
       "schema": { "$ref": "#/entities/ctoRequests" },

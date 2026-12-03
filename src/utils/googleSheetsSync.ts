@@ -14,7 +14,7 @@ export interface GoogleSheetsPayload {
   dailySummaries: Array<{
     'Employee ID': string;
     'Employee Name': string;
-    'Department': string;
+    'Branch': string;
     'Date': string;
     'Weekday': string;
     'First Clock In': string;
@@ -30,7 +30,7 @@ export interface GoogleSheetsPayload {
   payrollSummaries: Array<{
     'Employee ID': string;
     'Employee Name': string;
-    'Department': string;
+    'Branch': string;
     'Days Worked': number;
     'Regular Hours': number;
     'Undertime Deficit Hours': number;
@@ -66,7 +66,7 @@ export function buildGoogleSheetsData(
   const dailySummaries = summaries.map((s) => ({
     'Employee ID': s.employeeId,
     'Employee Name': s.employeeName,
-    'Department': resolveSummaryBranch(s, users),
+    'Branch': resolveSummaryBranch(s, users),
     'Date': s.date,
     'Weekday': s.weekday,
     'First Clock In': s.firstIn || '--',
@@ -84,14 +84,13 @@ export function buildGoogleSheetsData(
   const payrollMap = new Map<string, PayrollPeriodSummary>();
 
   summaries.forEach((s) => {
-    const user = userMap.get(s.employeeId);
-    const dept = user ? user.department : s.department;
+    const resolvedBranch = resolveSummaryBranch(s, users);
 
     if (!payrollMap.has(s.employeeId)) {
       payrollMap.set(s.employeeId, {
         employeeId: s.employeeId,
         employeeName: s.employeeName,
-        department: dept,
+        department: resolvedBranch,
         startDate: s.date,
         endDate: s.date,
         daysWorked: 0,
@@ -122,7 +121,7 @@ export function buildGoogleSheetsData(
     return {
       'Employee ID': p.employeeId,
       'Employee Name': p.employeeName,
-      'Department': p.department,
+      'Branch': p.department || 'Main Branch',
       'Days Worked': p.daysWorked,
       'Regular Hours': Number(p.totalNetHours.toFixed(2)),
       'Undertime Deficit Hours': Number(p.undertimeHours.toFixed(2)),

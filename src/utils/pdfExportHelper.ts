@@ -139,7 +139,7 @@ export function exportDisputesToPdf(
                     ${d.managerApprovedAt ? `<span class="app-time">(${d.managerApprovedAt})</span>` : ''}
                   </div>
                   <div class="approval-item">
-                    <span class="app-title">Payroll Dept:</span>
+                    <span class="app-title">Payroll:</span>
                     <span class="app-status ${d.payrollApproved ? 'text-green' : (d.status === 'REJECTED' ? 'text-red' : 'text-amber')}">
                       ${d.payrollApproved ? '✓ APPROVED' : (d.status === 'REJECTED' ? '✕ REJECTED' : '⏳ PENDING')}
                     </span>
