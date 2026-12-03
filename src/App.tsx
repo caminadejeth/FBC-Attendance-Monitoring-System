@@ -2299,6 +2299,11 @@ export default function App() {
     const newMovements: StockMovementEntry[] = [];
     const updatedMovementsMap = new Map<string, StockMovementEntry>();
     const isFromMonitored = isMonitoredWarehouseBranch(target.fromBranchCode);
+    const isToMonitored = isMonitoredWarehouseBranch(target.toBranchCode);
+    const isAlreadyReceived = target.status === 'RECEIVED' || target.status === 'COMPLETED';
+    const targetOutMovStatus: StockMovementEntry['status'] = isAlreadyReceived
+      ? 'RECEIVED'
+      : 'PENDING';
 
     const origLinesByKey = new Map<string, StockTransferLineItem>();
     (target.items || []).forEach((orig, idx) => {
@@ -2324,37 +2329,61 @@ export default function App() {
         ? (cancelReasons[lineKey] || '').trim() || 'Not available in inventory'
         : undefined;
 
-      const origOutMov = origLine
-        ? stockMovements.find(
-            (m) =>
-              !usedMovementIds.has(m.id) &&
-              m.movementType === 'TRANSFER_OUT' &&
-              m.refNumber === target.strRefNumber &&
-              m.transferNumber === target.transferNumber &&
-              m.branchCode === target.fromBranchCode &&
-              (m.description || '').toLowerCase() === (line.description || '').toLowerCase() &&
-              ((m.batchNo || '').toLowerCase() === (line.batchNo || '').trim().toLowerCase() ||
-                (!(line.batchNo || '').trim() && (m.batchNo || '').toLowerCase() === 'general'))
-          ) ||
-          stockMovements.find(
-            (m) =>
-              !usedMovementIds.has(m.id) &&
-              m.movementType === 'TRANSFER_OUT' &&
-              m.refNumber === target.strRefNumber &&
-              m.transferNumber === target.transferNumber &&
-              m.branchCode === target.fromBranchCode &&
-              (m.description || '').toLowerCase() === (line.description || '').toLowerCase()
-          )
-        : undefined;
+      const findMatchingMovement = (
+        movementType: 'TRANSFER_OUT' | 'TRANSFER_IN',
+        branchCode: string
+      ) =>
+        stockMovements.find(
+          (m) =>
+            !usedMovementIds.has(m.id) &&
+            m.movementType === movementType &&
+            m.status !== 'CANCELLED' &&
+            m.refNumber === target.strRefNumber &&
+            m.transferNumber === target.transferNumber &&
+            m.branchCode === branchCode &&
+            (m.description || '').toLowerCase() === (line.description || '').toLowerCase() &&
+            ((m.batchNo || '').toLowerCase() === (line.batchNo || '').trim().toLowerCase() ||
+              (!(line.batchNo || '').trim() && (m.batchNo || '').toLowerCase() === 'general'))
+        ) ||
+        stockMovements.find(
+          (m) =>
+            !usedMovementIds.has(m.id) &&
+            m.movementType === movementType &&
+            m.status !== 'CANCELLED' &&
+            m.refNumber === target.strRefNumber &&
+            m.transferNumber === target.transferNumber &&
+            m.branchCode === branchCode &&
+            (m.description || '').toLowerCase() === (line.description || '').toLowerCase()
+        ) ||
+        stockMovements.find(
+          (m) =>
+            !usedMovementIds.has(m.id) &&
+            m.movementType === movementType &&
+            m.refNumber === target.strRefNumber &&
+            m.transferNumber === target.transferNumber &&
+            m.branchCode === branchCode &&
+            (m.description || '').toLowerCase() === (line.description || '').toLowerCase()
+        );
 
+      const origOutMov = origLine
+        ? findMatchingMovement('TRANSFER_OUT', target.fromBranchCode)
+        : undefined;
       if (origOutMov) {
         usedMovementIds.add(origOutMov.id);
       }
 
-      const findIssuingIdx = () => {
-        if (line.itemId) {
+      const origInMov =
+        origLine && isAlreadyReceived
+          ? findMatchingMovement('TRANSFER_IN', target.toBranchCode)
+          : undefined;
+      if (origInMov) {
+        usedMovementIds.add(origInMov.id);
+      }
+
+      const findBranchItemIdx = (branchCode: string, preferredItemId?: string) => {
+        if (preferredItemId) {
           const byId = workingInventory.findIndex(
-            (i) => i.id === line.itemId && i.branchCode === target.fromBranchCode
+            (i) => i.id === preferredItemId && i.branchCode === branchCode
           );
           if (byId >= 0) return byId;
         }
@@ -2365,7 +2394,7 @@ export default function App() {
 
         const byExact = workingInventory.findIndex(
           (i) =>
-            i.branchCode === target.fromBranchCode &&
+            i.branchCode === branchCode &&
             (i.description || '').trim().toLowerCase() === descNorm &&
             (i.batchNo || '').trim().toLowerCase() === batchNorm
         );
@@ -2373,7 +2402,7 @@ export default function App() {
 
         const byDesc = workingInventory.findIndex(
           (i) =>
-            i.branchCode === target.fromBranchCode &&
+            i.branchCode === branchCode &&
             (i.description || '').trim().toLowerCase() === descNorm
         );
         if (byDesc >= 0) return byDesc;
@@ -2381,19 +2410,28 @@ export default function App() {
         if (codeNorm) {
           return workingInventory.findIndex(
             (i) =>
-              i.branchCode === target.fromBranchCode &&
+              i.branchCode === branchCode &&
               (i.itemCode || '').trim() === codeNorm &&
-              (Number(i.quantity) || 0) > 0 &&
               (isLidOnly || !(i.description || '').trim().toLowerCase().includes('lid only'))
           );
         }
         return -1;
       };
 
+      const findIssuingIdx = () => findBranchItemIdx(target.fromBranchCode, line.itemId);
+      const findReceivingIdx = () =>
+        findBranchItemIdx(target.toBranchCode, origInMov?.itemId);
+
       if (isCancelled) {
         if (origOutMov) {
           updatedMovementsMap.set(origOutMov.id, {
             ...origOutMov,
+            status: 'CANCELLED',
+          });
+        }
+        if (origInMov) {
+          updatedMovementsMap.set(origInMov.id, {
+            ...origInMov,
             status: 'CANCELLED',
           });
         }
@@ -2449,6 +2487,57 @@ export default function App() {
           }
         }
 
+        if (isAlreadyReceived && !wasAlreadyCancelled && origLine && isToMonitored) {
+          const receivedQty = origInMov
+            ? Math.max(0, (Number(origInMov.newQty) || 0) - (Number(origInMov.previousQty) || 0))
+            : Math.max(0, Number(origLine.quantity) || 0);
+
+          if (receivedQty > 0) {
+            const receivingIdx = findReceivingIdx();
+            if (receivingIdx >= 0) {
+              const existingReceiving = workingInventory[receivingIdx];
+              const prevQty = Number(existingReceiving.quantity) || 0;
+              const newQty = Math.max(0, prevQty - receivedQty);
+              const revertedItem: WarehouseInventoryItem = {
+                ...existingReceiving,
+                quantity: newQty,
+                updatedAt: nowIso,
+                updatedBy: reviewer,
+              };
+              workingInventory[receivingIdx] = revertedItem;
+              itemsToSaveMap.set(revertedItem.id, revertedItem);
+
+              newMovements.push({
+                id: `mov-rev-${Date.now()}-${lineIndex}-${Math.random().toString(36).slice(2, 5)}`,
+                date: todayDate,
+                timestamp: nowIso,
+                movementType: 'STOCK_OUT',
+                status: 'CANCELLED',
+                branchCode: target.toBranchCode,
+                branchName: target.toBranchName,
+                fromBranchCode: target.toBranchCode,
+                fromBranchName: target.toBranchName,
+                toBranchCode: target.fromBranchCode,
+                toBranchName: `${target.fromBranchName} (STR Cancelled Revision)`,
+                itemId: revertedItem.id,
+                itemCode: revertedItem.itemCode || line.itemCode,
+                description: line.description,
+                category: line.category,
+                batchNo: (line.batchNo || '').trim(),
+                uom: line.uom,
+                unitPrice: line.unitPrice,
+                quantity: receivedQty,
+                previousQty: prevQty,
+                newQty,
+                refNumber: target.strRefNumber,
+                transferNumber: target.transferNumber,
+                performedBy: reviewer,
+                notes: `Received stock reversed during Super Admin STR revision (${reasonText})`,
+              });
+            }
+          }
+        }
+
         return {
           ...line,
           id: lineKey,
@@ -2496,7 +2585,7 @@ export default function App() {
         if (origOutMov) {
           updatedMovementsMap.set(origOutMov.id, {
             ...origOutMov,
-            status: 'PENDING',
+            status: targetOutMovStatus,
             quantity: nextQty,
             previousQty: prevQty,
             newQty: afterQty,
@@ -2508,7 +2597,7 @@ export default function App() {
             date: target.date || todayDate,
             timestamp: nowIso,
             movementType: 'TRANSFER_OUT',
-            status: 'PENDING',
+            status: targetOutMovStatus,
             branchCode: target.fromBranchCode,
             branchName: target.fromBranchName,
             counterpartyBranchCode: target.toBranchCode,
@@ -2532,6 +2621,98 @@ export default function App() {
             performedBy: reviewer,
             notes: `Added during Super Admin STR review (${target.toBranchName})`,
           });
+        }
+
+        if (isAlreadyReceived) {
+          let recPrevQty = 0;
+          let recNewQty = nextQty;
+          let recItemId =
+            origInMov?.itemId ||
+            line.itemId ||
+            `wh-${target.toBranchCode.toLowerCase()}-${Date.now()}-${lineIndex}`;
+
+          if (isToMonitored) {
+            const receivingIdx = findReceivingIdx();
+            if (receivingIdx >= 0) {
+              const existingReceiving = workingInventory[receivingIdx];
+              recPrevQty = Number(existingReceiving.quantity) || 0;
+              recNewQty = recPrevQty + nextQty;
+              recItemId = existingReceiving.id;
+
+              const updatedReceiving: WarehouseInventoryItem = {
+                ...existingReceiving,
+                itemCode: existingReceiving.itemCode || resolvedItemCode,
+                quantity: recNewQty,
+                unitPrice: line.unitPrice || existingReceiving.unitPrice,
+                updatedAt: nowIso,
+                updatedBy: reviewer,
+              };
+              workingInventory[receivingIdx] = updatedReceiving;
+              itemsToSaveMap.set(updatedReceiving.id, updatedReceiving);
+            } else {
+              recItemId = `wh-${target.toBranchCode.toLowerCase()}-${Date.now()}-${lineIndex}-${Math.random().toString(36).slice(2, 5)}`;
+              const createdReceiving: WarehouseInventoryItem = {
+                id: recItemId,
+                itemCode: resolvedItemCode,
+                description: line.description,
+                category: line.category,
+                batchNo: (line.batchNo || '').trim(),
+                uom: line.uom,
+                unitPrice: Number(line.unitPrice) || 0,
+                branchCode: target.toBranchCode,
+                branchName: target.toBranchName,
+                quantity: recNewQty,
+                reorderLevel: 2,
+                updatedAt: nowIso,
+                updatedBy: reviewer,
+              };
+              workingInventory.push(createdReceiving);
+              itemsToSaveMap.set(createdReceiving.id, createdReceiving);
+            }
+          }
+
+          if (origInMov) {
+            updatedMovementsMap.set(origInMov.id, {
+              ...origInMov,
+              status: 'RECEIVED',
+              itemId: recItemId,
+              itemCode: resolvedItemCode || origInMov.itemCode,
+              quantity: nextQty,
+              previousQty: recPrevQty,
+              newQty: recNewQty,
+              notes: `Re-approved during Super Admin STR revision (${nextQty} ${line.uom})`,
+            });
+          } else {
+            newMovements.push({
+              id: `mov-tin-${Date.now()}-${lineIndex}-${Math.random().toString(36).slice(2, 5)}`,
+              date: target.date || todayDate,
+              timestamp: nowIso,
+              movementType: 'TRANSFER_IN',
+              status: 'RECEIVED',
+              branchCode: target.toBranchCode,
+              branchName: target.toBranchName,
+              counterpartyBranchCode: target.fromBranchCode,
+              counterpartyBranchName: target.fromBranchName,
+              fromBranchCode: target.fromBranchCode,
+              fromBranchName: target.fromBranchName,
+              toBranchCode: target.toBranchCode,
+              toBranchName: target.toBranchName,
+              itemId: recItemId,
+              itemCode: resolvedItemCode,
+              description: line.description,
+              category: line.category,
+              batchNo: (line.batchNo || '').trim(),
+              uom: line.uom,
+              unitPrice: Number(line.unitPrice) || 0,
+              quantity: nextQty,
+              previousQty: recPrevQty,
+              newQty: recNewQty,
+              refNumber: target.strRefNumber,
+              transferNumber: target.transferNumber,
+              performedBy: reviewer,
+              notes: `${origLine ? 'Re-approved' : 'Added'} during Super Admin STR revision (${target.fromBranchName})`,
+            });
+          }
         }
       } else {
         const prevActiveQty = Number(origLine.quantity) || 0;
@@ -2576,6 +2757,7 @@ export default function App() {
 
             updatedMovementsMap.set(origOutMov.id, {
               ...origOutMov,
+              status: targetOutMovStatus,
               quantity: nextQty,
               previousQty: movPrevQty,
               newQty: movNewQty,
@@ -2587,7 +2769,7 @@ export default function App() {
               date: target.date || todayDate,
               timestamp: nowIso,
               movementType: 'TRANSFER_OUT',
-              status: 'PENDING',
+              status: targetOutMovStatus,
               branchCode: target.fromBranchCode,
               branchName: target.fromBranchName,
               counterpartyBranchCode: target.toBranchCode,
@@ -2613,6 +2795,108 @@ export default function App() {
               performedBy: reviewer,
               notes: `Qty adjusted ${prevActiveQty} → ${nextQty} by ${reviewer}`,
             });
+          }
+
+          if (isAlreadyReceived) {
+            let actualRecDelta = qtyDelta;
+            let recItemId =
+              origInMov?.itemId ||
+              line.itemId ||
+              `wh-${target.toBranchCode.toLowerCase()}-${Date.now()}-${lineIndex}`;
+
+            if (isToMonitored) {
+              const receivingIdx = findReceivingIdx();
+              if (receivingIdx >= 0) {
+                const existingReceiving = workingInventory[receivingIdx];
+                const curQty = Number(existingReceiving.quantity) || 0;
+                const nextBranchQty =
+                  qtyDelta > 0
+                    ? curQty + qtyDelta
+                    : Math.max(0, curQty - Math.abs(qtyDelta));
+                actualRecDelta = nextBranchQty - curQty;
+                recItemId = existingReceiving.id;
+
+                const updatedReceiving: WarehouseInventoryItem = {
+                  ...existingReceiving,
+                  quantity: nextBranchQty,
+                  updatedAt: nowIso,
+                  updatedBy: reviewer,
+                };
+                workingInventory[receivingIdx] = updatedReceiving;
+                itemsToSaveMap.set(updatedReceiving.id, updatedReceiving);
+              } else if (qtyDelta > 0) {
+                recItemId = `wh-${target.toBranchCode.toLowerCase()}-${Date.now()}-${lineIndex}-${Math.random().toString(36).slice(2, 5)}`;
+                const createdReceiving: WarehouseInventoryItem = {
+                  id: recItemId,
+                  itemCode: line.itemCode,
+                  description: line.description,
+                  category: line.category,
+                  batchNo: (line.batchNo || '').trim(),
+                  uom: line.uom,
+                  unitPrice: Number(line.unitPrice) || 0,
+                  branchCode: target.toBranchCode,
+                  branchName: target.toBranchName,
+                  quantity: nextQty,
+                  reorderLevel: 2,
+                  updatedAt: nowIso,
+                  updatedBy: reviewer,
+                };
+                workingInventory.push(createdReceiving);
+                itemsToSaveMap.set(createdReceiving.id, createdReceiving);
+                actualRecDelta = nextQty;
+              }
+            }
+
+            if (origInMov) {
+              const oldReceived = Math.max(
+                0,
+                (Number(origInMov.newQty) || 0) - (Number(origInMov.previousQty) || 0)
+              );
+              const updatedReceived = isToMonitored
+                ? Math.max(0, oldReceived + actualRecDelta)
+                : nextQty;
+              const movPrevQty = Number(origInMov.previousQty) || 0;
+              const movNewQty = movPrevQty + updatedReceived;
+
+              updatedMovementsMap.set(origInMov.id, {
+                ...origInMov,
+                status: 'RECEIVED',
+                quantity: nextQty,
+                previousQty: movPrevQty,
+                newQty: movNewQty,
+                notes: `${origInMov.notes ? `${origInMov.notes} · ` : ''}Qty adjusted ${prevActiveQty} → ${nextQty} by ${reviewer}`,
+              });
+            } else {
+              newMovements.push({
+                id: `mov-tin-${Date.now()}-${lineIndex}-${Math.random().toString(36).slice(2, 5)}`,
+                date: target.date || todayDate,
+                timestamp: nowIso,
+                movementType: 'TRANSFER_IN',
+                status: 'RECEIVED',
+                branchCode: target.toBranchCode,
+                branchName: target.toBranchName,
+                counterpartyBranchCode: target.fromBranchCode,
+                counterpartyBranchName: target.fromBranchName,
+                fromBranchCode: target.fromBranchCode,
+                fromBranchName: target.fromBranchName,
+                toBranchCode: target.toBranchCode,
+                toBranchName: target.toBranchName,
+                itemId: recItemId,
+                itemCode: line.itemCode,
+                description: line.description,
+                category: line.category,
+                batchNo: (line.batchNo || '').trim(),
+                uom: line.uom,
+                unitPrice: Number(line.unitPrice) || 0,
+                quantity: nextQty,
+                previousQty: 0,
+                newQty: isToMonitored ? Math.max(0, actualRecDelta) : nextQty,
+                refNumber: target.strRefNumber,
+                transferNumber: target.transferNumber,
+                performedBy: reviewer,
+                notes: `Qty adjusted ${prevActiveQty} → ${nextQty} by ${reviewer}`,
+              });
+            }
           }
         }
       }

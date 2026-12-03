@@ -2722,6 +2722,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
       ? stockMovements.find(
           (m) =>
             m.movementType === 'TRANSFER_OUT' &&
+            m.status !== 'CANCELLED' &&
             m.refNumber === trf.strRefNumber &&
             m.transferNumber === trf.transferNumber &&
             m.branchCode === trf.fromBranchCode &&
@@ -2731,6 +2732,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
         stockMovements.find(
           (m) =>
             m.movementType === 'TRANSFER_OUT' &&
+            m.status !== 'CANCELLED' &&
             m.refNumber === trf.strRefNumber &&
             m.transferNumber === trf.transferNumber &&
             m.branchCode === trf.fromBranchCode &&
@@ -5087,15 +5089,15 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                           </div>
                         </div>
 
-                        {(isPending || (isSuperAdmin && Boolean(onDeleteStockTransfer))) && (
+                        {(isPending || isSuperAdmin) && (
                           <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-zinc-200/80">
-                            {isSuperAdmin && isPending && (
+                            {isSuperAdmin && (
                               <button
                                 type="button"
                                 onClick={() => handleConfirmReviewStr(trf)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-zinc-950 border border-zinc-950 text-[10px] font-black uppercase whitespace-nowrap cursor-pointer"
                               >
-                                {trf.reviewedBy ? 'Edit Review' : 'Review Items'}
+                                {trf.reviewedBy || !isPending ? 'Edit Review' : 'Review Items'}
                               </button>
                             )}
                             {isPending && (
@@ -5245,14 +5247,14 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                                     </span>
                                   )}
                                 </span>
-                                {isSuperAdmin && isPending && (
+                                {isSuperAdmin && (
                                   <button
                                     type="button"
                                     onClick={() => handleConfirmReviewStr(trf)}
                                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-zinc-950 border border-zinc-950 text-[10px] font-black uppercase cursor-pointer"
-                                    title="Edit/add requested quantities or cancel unavailable stock (Super Admin only)"
+                                    title="Edit/revise approved quantities, add items, or cancel unavailable stock (Super Admin only)"
                                   >
-                                    {trf.reviewedBy ? 'Edit Review' : 'Review Items'}
+                                    {trf.reviewedBy || !isPending ? 'Edit Review' : 'Review Items'}
                                   </button>
                                 )}
                               </div>
@@ -7728,7 +7730,10 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <div className="min-w-0">
                     <h3 className="text-xs font-black uppercase tracking-wider truncate">
-                      Review STR Items · {reviewingTransfer.strRefNumber}
+                      {reviewingTransfer.reviewedBy || reviewingTransfer.status !== 'PENDING'
+                        ? 'Edit Approved STR Review'
+                        : 'Review STR Items'}{' '}
+                      · {reviewingTransfer.strRefNumber}
                     </h3>
                     <div className="text-[11px] font-mono text-zinc-300 truncate">
                       {reviewingTransfer.fromBranchName} → {reviewingTransfer.toBranchName} · Prep by{' '}
@@ -7744,6 +7749,30 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                   <X className="w-4 h-4" />
                 </button>
               </div>
+
+              {(reviewingTransfer.status === 'RECEIVED' ||
+                reviewingTransfer.status === 'COMPLETED') && (
+                <div className="px-4 py-2 bg-amber-50 border-b border-amber-300 text-[11px] text-amber-950 flex items-start gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Already Received STR:</strong> Revising quantities, adding items, or
+                    cancelling items will automatically reconcile stock balances and ledger records
+                    for both <strong>{reviewingTransfer.fromBranchName}</strong> and{' '}
+                    <strong>{reviewingTransfer.toBranchName}</strong>.
+                  </span>
+                </div>
+              )}
+
+              {reviewingTransfer.status === 'CANCELLED' && (
+                <div className="px-4 py-2 bg-rose-50 border-b border-rose-200 text-[11px] text-rose-900 flex items-start gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Previously Cancelled STR:</strong> Re-approving at least 1 item will
+                    restore this STR to <strong>PENDING</strong> status and deduct approved
+                    quantities from <strong>{reviewingTransfer.fromBranchName}</strong>.
+                  </span>
+                </div>
+              )}
 
               <div className="px-4 py-2.5 border-b border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="text-zinc-600">
@@ -8231,7 +8260,10 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                   )}
                   {reviewCancelledIds.size === reviewDraftItems.length && (
                     <span className="text-rose-700 font-sans font-bold">
-                      All items cancelled — STR will be marked CANCELLED and reserved stock returned.
+                      {reviewingTransfer.status === 'RECEIVED' ||
+                      reviewingTransfer.status === 'COMPLETED'
+                        ? `All items cancelled — STR will be marked CANCELLED and stock for both ${reviewingTransfer.fromBranchName} & ${reviewingTransfer.toBranchName} will be reversed.`
+                        : 'All items cancelled — STR will be marked CANCELLED and reserved stock returned.'}
                     </span>
                   )}
                 </div>
@@ -8250,7 +8282,11 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 border border-zinc-950 font-black uppercase cursor-pointer disabled:opacity-50"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    {isSavingReview ? 'Saving...' : 'Confirm Review'}
+                    {isSavingReview
+                      ? 'Saving...'
+                      : reviewingTransfer.reviewedBy || reviewingTransfer.status !== 'PENDING'
+                      ? 'Save Revision'
+                      : 'Confirm Review'}
                   </button>
                 </div>
               </div>
