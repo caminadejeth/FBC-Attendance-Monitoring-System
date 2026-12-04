@@ -88,7 +88,14 @@ interface WarehouseInventoryDashboardProps {
       item: Omit<WarehouseInventoryItem, 'id' | 'updatedAt' | 'updatedBy'>;
     }>;
     refNumber?: string;
-  }) => Promise<{ createdCount: number; updatedCount: number; categoriesAdded: number }>;
+    fileName?: string;
+  }) => Promise<{
+    createdCount: number;
+    updatedCount: number;
+    categoriesAdded: number;
+    bulkBatchId?: string;
+    createdMovements?: StockMovementEntry[];
+  }>;
   onRecordStockMovement: (params: {
     itemId: string;
     movementType: 'STOCK_IN' | 'STOCK_OUT';
@@ -103,6 +110,7 @@ interface WarehouseInventoryDashboardProps {
     refNumber: string;
     supplierOrSource?: string;
     notes?: string;
+    sourceFileName?: string;
     lines: Array<{
       itemId?: string;
       itemCode?: string;
@@ -115,7 +123,14 @@ interface WarehouseInventoryDashboardProps {
       quantity: number;
       reorderLevel?: number;
     }>;
-  }) => Promise<{ updatedCount: number; createdCount: number; totalQtyAdded: number }>;
+  }) => Promise<{
+    updatedCount: number;
+    createdCount: number;
+    totalQtyAdded: number;
+    bulkBatchId?: string;
+    refNumber?: string;
+    createdMovements?: StockMovementEntry[];
+  }>;
   onCreateStockTransfer: (
     transfer: Omit<
       StockTransferRequisition,
@@ -137,7 +152,7 @@ interface WarehouseInventoryDashboardProps {
   onDeleteLedgerEntry: (entryId: string) => Promise<void> | void;
 }
 
-type WarehouseSubTab = 'inventory' | 'str' | 'ledger';
+type WarehouseSubTab = 'inventory' | 'str' | 'ledger' | 'bulkInFiles';
 
 interface BulkStockInLine {
   id: string;
@@ -150,6 +165,23 @@ interface BulkStockInLine {
   uom: string;
   unitPrice: number;
   quantity: number;
+}
+
+interface BulkStockInFileRecord {
+  id: string;
+  bulkBatchId?: string;
+  sourceFileName?: string;
+  refNumber: string;
+  date: string;
+  timestamp: string;
+  branchCode: WarehouseBranchCode;
+  branchName: string;
+  supplierOrSource: string;
+  performedBy: string;
+  notes: string;
+  items: StockMovementEntry[];
+  totalQtyAdded: number;
+  totalValue: number;
 }
 
 const GOOGLE_SHEET_HEADERS = [
@@ -389,12 +421,22 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
   const [bulkInRef, setBulkInRef] = useState<string>('');
   const [bulkInSource, setBulkInSource] = useState<string>('Supplier Delivery');
   const [bulkInNotes, setBulkInNotes] = useState<string>('');
+  const [bulkInSourceFileName, setBulkInSourceFileName] = useState<string>('');
   const [bulkInLines, setBulkInLines] = useState<BulkStockInLine[]>([]);
   const [isBulkPickerOpen, setIsBulkPickerOpen] = useState<boolean>(false);
   const [bulkPickerSearch, setBulkPickerSearch] = useState<string>('');
   const [bulkPickerCategory, setBulkPickerCategory] = useState<string>('ALL');
   const [bulkPickerSource, setBulkPickerSource] = useState<'BRANCH' | 'CATALOG'>('BRANCH');
   const [isSubmittingBulkIn, setIsSubmittingBulkIn] = useState<boolean>(false);
+
+  // Super Admin Bulk Stock In Files Viewer & Filters
+  const [bulkFilesSearch, setBulkFilesSearch] = useState<string>('');
+  const [bulkFilesBranchFilter, setBulkFilesBranchFilter] = useState<string>('ALL');
+  const [bulkFilesStartDate, setBulkFilesStartDate] = useState<string>('');
+  const [bulkFilesEndDate, setBulkFilesEndDate] = useState<string>('');
+  const [viewingBulkInFile, setViewingBulkInFile] =
+    useState<BulkStockInFileRecord | null>(null);
+  const [bulkInFileDetailSearch, setBulkInFileDetailSearch] = useState<string>('');
 
   const itemModalReferences = useMemo(
     () => getUniqueStockReferences(inventoryItems, itemBranch),
@@ -1178,6 +1220,456 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
     showExportToast(filename);
   };
 
+  // Grouped Bulk Stock In Files (Super Admin)
+  const bulkStockInFiles = useMemo<BulkStockInFileRecord[]>(() => {
+    const stockInMovs = stockMovements.filter(
+      (mov) => mov.movementType === 'STOCK_IN' && mov.status !== 'CANCELLED'
+    );
+
+    const legacyRefCounts = new Map<string, number>();
+    stockInMovs.forEach((mov) => {
+      if (mov.bulkBatchId) return;
+      const refClean = (mov.refNumber || '').trim().toUpperCase();
+      if (!refClean) return;
+      const key = `${refClean}__${mov.branchCode}__${mov.date || ''}`;
+      legacyRefCounts.set(key, (legacyRefCounts.get(key) || 0) + 1);
+    });
+
+    const groups = new Map<string, StockMovementEntry[]>();
+    stockInMovs.forEach((mov) => {
+      const refUpper = (mov.refNumber || '').trim().toUpperCase();
+      const notesLower = (mov.notes || '').toLowerCase();
+      const legacyCountKey = `${refUpper}__${mov.branchCode}__${mov.date || ''}`;
+      const isBulkCandidate =
+        Boolean(mov.bulkBatchId) ||
+        Boolean(mov.sourceFileName) ||
+        notesLower.includes('bulk stock delivery') ||
+        notesLower.includes('stock import') ||
+        refUpper.startsWith('DEL-') ||
+        refUpper.startsWith('IMP-') ||
+        ((legacyRefCounts.get(legacyCountKey) || 0) >= 2 && !refUpper.startsWith('INIT-'));
+
+      if (!isBulkCandidate) return;
+
+      const groupKey = mov.bulkBatchId
+        ? `batch:${mov.bulkBatchId}__${mov.branchCode}`
+        : `legacy:${refUpper || 'NO-REF'}__${mov.branchCode}__${mov.date || ''}__${(
+            mov.performedBy || ''
+          )
+            .trim()
+            .toLowerCase()}`;
+
+      const existing = groups.get(groupKey) || [];
+      existing.push(mov);
+      groups.set(groupKey, existing);
+    });
+
+    const files: BulkStockInFileRecord[] = [];
+    groups.forEach((groupItems, groupId) => {
+      const sortedItems = [...groupItems].sort((a, b) =>
+        (a.description || '').localeCompare(b.description || '')
+      );
+      const sample = sortedItems[0];
+      const latestTimestamp = sortedItems.reduce((latest, m) => {
+        const ts = m.timestamp || m.date || '';
+        return ts > latest ? ts : latest;
+      }, sample.timestamp || sample.date || '');
+      const totalQtyAdded = sortedItems.reduce(
+        (sum, m) => sum + (Number(m.quantity) || 0),
+        0
+      );
+      const totalValue = sortedItems.reduce(
+        (sum, m) => sum + (Number(m.quantity) || 0) * (Number(m.unitPrice) || 0),
+        0
+      );
+      const detectedSourceFile = sortedItems.find((m) =>
+        Boolean(m.sourceFileName && m.sourceFileName.trim())
+      )?.sourceFileName;
+
+      files.push({
+        id: groupId,
+        bulkBatchId: sample.bulkBatchId,
+        sourceFileName: detectedSourceFile,
+        refNumber: sample.refNumber || 'DEL-BATCH',
+        date: sample.date || (sample.timestamp ? sample.timestamp.slice(0, 10) : ''),
+        timestamp: latestTimestamp,
+        branchCode: sample.branchCode,
+        branchName:
+          sample.branchName || getBranchByCode(sample.branchCode)?.name || sample.branchCode,
+        supplierOrSource: sample.fromBranchName?.trim() || 'Supplier / Bulk Delivery',
+        performedBy: sample.performedBy || 'Super Admin',
+        notes: sample.notes || 'Bulk stock delivery (Stock In)',
+        items: sortedItems,
+        totalQtyAdded,
+        totalValue,
+      });
+    });
+
+    return files.sort((a, b) =>
+      (b.timestamp || b.date || '').localeCompare(a.timestamp || a.date || '')
+    );
+  }, [stockMovements]);
+
+  const bulkFileByMovementId = useMemo(() => {
+    const map = new Map<string, BulkStockInFileRecord>();
+    bulkStockInFiles.forEach((file) => {
+      file.items.forEach((item) => {
+        map.set(item.id, file);
+      });
+    });
+    return map;
+  }, [bulkStockInFiles]);
+
+  const filteredBulkStockInFiles = useMemo(() => {
+    const q = bulkFilesSearch.toLowerCase().trim();
+    return bulkStockInFiles.filter((file) => {
+      if (bulkFilesBranchFilter !== 'ALL' && file.branchCode !== bulkFilesBranchFilter) {
+        return false;
+      }
+      const fileDate = (file.date || '').slice(0, 10);
+      if (bulkFilesStartDate && (!fileDate || fileDate < bulkFilesStartDate)) return false;
+      if (bulkFilesEndDate && (!fileDate || fileDate > bulkFilesEndDate)) return false;
+      if (!q) return true;
+      return (
+        file.refNumber.toLowerCase().includes(q) ||
+        file.branchName.toLowerCase().includes(q) ||
+        file.branchCode.toLowerCase().includes(q) ||
+        file.supplierOrSource.toLowerCase().includes(q) ||
+        file.performedBy.toLowerCase().includes(q) ||
+        file.notes.toLowerCase().includes(q) ||
+        file.items.some(
+          (item) =>
+            (item.description || '').toLowerCase().includes(q) ||
+            (item.itemCode || '').toLowerCase().includes(q) ||
+            (item.category || '').toLowerCase().includes(q) ||
+            (item.batchNo || '').toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [
+    bulkStockInFiles,
+    bulkFilesSearch,
+    bulkFilesBranchFilter,
+    bulkFilesStartDate,
+    bulkFilesEndDate,
+  ]);
+
+  const resolveMovementExpiryDate = (mov: StockMovementEntry): string => {
+    if (mov.expiryDate) return mov.expiryDate;
+    const matchedItem = inventoryItems.find(
+      (i) =>
+        (mov.itemId && i.id === mov.itemId) ||
+        (i.branchCode === mov.branchCode &&
+          (i.description || '').trim().toLowerCase() ===
+            (mov.description || '').trim().toLowerCase() &&
+          (i.batchNo || '').trim().toLowerCase() === (mov.batchNo || '').trim().toLowerCase())
+    );
+    return (
+      matchedItem?.expiryDate ||
+      resolveItemExpiryDate({ expiryDate: mov.expiryDate, batchNo: mov.batchNo }) ||
+      ''
+    );
+  };
+
+  const buildBulkInFileWorksheet = (file: BulkStockInFileRecord): XLSX.WorkSheet => {
+    const headerRows: Array<Array<string | number>> = [
+      ['FBC RESTAURANTS CORP • BULK STOCK IN FILE'],
+      ['Delivery / DR Ref #', file.refNumber, '', 'Delivery Date', file.date],
+      [
+        'Receiving Branch',
+        `${file.branchName} (${file.branchCode})`,
+        '',
+        'Supplier / Source',
+        file.supplierOrSource,
+      ],
+      [
+        'Recorded By',
+        file.performedBy,
+        '',
+        'Recorded At',
+        file.timestamp ? formatStrDateTime(file.timestamp) : file.date,
+      ],
+      [
+        'Notes / Remarks',
+        file.notes || '',
+        '',
+        'Total Items / Qty Added',
+        `${file.items.length} item(s) · +${file.totalQtyAdded.toLocaleString()}`,
+      ],
+      ...(file.sourceFileName
+        ? [['Uploaded Source File', file.sourceFileName, '', '', '']]
+        : []),
+      [],
+      [
+        '#',
+        'Item Code',
+        'Description',
+        'Category',
+        'Batch No',
+        'Expiry Date',
+        'UOM',
+        'Unit Price',
+        'Prev Qty',
+        'Qty Added (+)',
+        'New Qty',
+        'Line Total (PHP)',
+        'Notes',
+      ],
+    ];
+
+    const dataRows = file.items.map((item, idx) => {
+      const qty = Number(item.quantity) || 0;
+      const price = Number(item.unitPrice) || 0;
+      const exp = resolveMovementExpiryDate(item);
+      return [
+        idx + 1,
+        item.itemCode || '',
+        item.description || '',
+        item.category || '',
+        item.batchNo || '',
+        exp,
+        item.uom || '',
+        price,
+        Number(item.previousQty) || 0,
+        qty,
+        Number(item.newQty) || 0,
+        Number((qty * price).toFixed(2)),
+        item.notes || '',
+      ];
+    });
+
+    const totalRow: Array<string | number> = [
+      '',
+      '',
+      'TOTAL',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      file.totalQtyAdded,
+      '',
+      Number(file.totalValue.toFixed(2)),
+      '',
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet([...headerRows, ...dataRows, totalRow]);
+    ws['!cols'] = [
+      { wch: 6 },
+      { wch: 15 },
+      { wch: 36 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 14 },
+      { wch: 10 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 28 },
+    ];
+    return ws;
+  };
+
+  const handleExportSingleBulkInFileXlsx = (file: BulkStockInFileRecord) => {
+    const ws = buildBulkInFileWorksheet(file);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, ws, 'Bulk Stock In');
+    const safeRef = (file.refNumber || 'DEL')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 28);
+    const filename = `FBC_Bulk_StockIn_${safeRef}_${file.branchCode}_${file.date || todayStr}.xlsx`;
+    XLSX.writeFile(workbook, filename);
+    showExportToast(filename);
+  };
+
+  const handleBulkExportAllBulkInFilesXlsx = () => {
+    if (filteredBulkStockInFiles.length === 0) {
+      showErrorAlert(
+        'No Bulk Stock In Files',
+        'There are no Bulk Stock In files matching your current filters.'
+      );
+      return;
+    }
+
+    const summaryRows = filteredBulkStockInFiles.map((file) => ({
+      'Delivery Date': file.date,
+      'Delivery / DR Ref #': file.refNumber,
+      'Branch Code': file.branchCode,
+      'Receiving Branch': file.branchName,
+      'Supplier / Source': file.supplierOrSource,
+      'Line Items': file.items.length,
+      'Total Qty Added (+)': file.totalQtyAdded,
+      'Total Value (PHP)': Number(file.totalValue.toFixed(2)),
+      'Recorded By': file.performedBy,
+      'Recorded At': file.timestamp ? formatStrDateTime(file.timestamp) : '',
+      Notes: file.notes,
+    }));
+
+    const allItemRows: Array<Record<string, string | number>> = [];
+    filteredBulkStockInFiles.forEach((file) => {
+      file.items.forEach((item) => {
+        const qty = Number(item.quantity) || 0;
+        const price = Number(item.unitPrice) || 0;
+        allItemRows.push({
+          'Delivery Date': file.date,
+          'Delivery / DR Ref #': file.refNumber,
+          'Receiving Branch': `${file.branchName} (${file.branchCode})`,
+          'Supplier / Source': file.supplierOrSource,
+          'Item Code': item.itemCode || '',
+          Description: item.description || '',
+          Category: item.category || '',
+          'Batch No': item.batchNo || '',
+          'Expiry Date': resolveMovementExpiryDate(item),
+          UOM: item.uom || '',
+          'Unit Price': price,
+          'Prev Qty': Number(item.previousQty) || 0,
+          'Qty Added (+)': qty,
+          'New Qty': Number(item.newQty) || 0,
+          'Line Total (PHP)': Number((qty * price).toFixed(2)),
+          'Recorded By': file.performedBy,
+          Notes: item.notes || file.notes || '',
+        });
+      });
+    });
+
+    const workbook = XLSX.utils.book_new();
+    const summaryWs = XLSX.utils.json_to_sheet(summaryRows);
+    summaryWs['!cols'] = [
+      { wch: 13 },
+      { wch: 18 },
+      { wch: 12 },
+      { wch: 20 },
+      { wch: 24 },
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 20 },
+      { wch: 28 },
+    ];
+    XLSX.utils.book_append_sheet(workbook, summaryWs, 'Bulk Files Summary');
+
+    const allItemsWs = XLSX.utils.json_to_sheet(allItemRows);
+    allItemsWs['!cols'] = [
+      { wch: 13 },
+      { wch: 18 },
+      { wch: 22 },
+      { wch: 22 },
+      { wch: 14 },
+      { wch: 36 },
+      { wch: 20 },
+      { wch: 14 },
+      { wch: 13 },
+      { wch: 10 },
+      { wch: 11 },
+      { wch: 11 },
+      { wch: 13 },
+      { wch: 11 },
+      { wch: 15 },
+      { wch: 18 },
+      { wch: 28 },
+    ];
+    XLSX.utils.book_append_sheet(workbook, allItemsWs, 'All Bulk Items');
+
+    const usedNames = new Set<string>(['bulk files summary', 'all bulk items']);
+    filteredBulkStockInFiles.slice(0, 28).forEach((file, idx) => {
+      const rawName = `${file.refNumber}_${file.branchCode}`
+        .replace(/[\\/?*\[\]:]/g, '_')
+        .replace(/\s+/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '') || `Bulk_${idx + 1}`;
+      let sheetName = rawName.slice(0, 31);
+      if (usedNames.has(sheetName.toLowerCase())) {
+        let seq = 2;
+        while (seq < 100) {
+          const suffix = `_${seq}`;
+          const candidate = rawName.slice(0, 31 - suffix.length) + suffix;
+          if (!usedNames.has(candidate.toLowerCase())) {
+            sheetName = candidate;
+            break;
+          }
+          seq++;
+        }
+      }
+      usedNames.add(sheetName.toLowerCase());
+      XLSX.utils.book_append_sheet(workbook, buildBulkInFileWorksheet(file), sheetName);
+    });
+
+    const filename = `FBC_Bulk_StockIn_Files_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    XLSX.writeFile(workbook, filename);
+    showExportToast(filename);
+  };
+
+  const handleExportCurrentBulkDraftXlsx = () => {
+    const validLines = bulkInLines.filter(
+      (line) => line.description.trim() && (Number(line.quantity) || 0) > 0
+    );
+    if (validLines.length === 0) {
+      showErrorAlert(
+        'No Delivery Items',
+        'Add at least one item with a description and quantity greater than 0 before downloading Excel.'
+      );
+      return;
+    }
+
+    const branchName = getBranchByCode(bulkInBranch)?.name || bulkInBranch;
+    const refStr = bulkInRef.trim() || `DEL-${(bulkInDate || todayStr).slice(2).replace(/-/g, '')}`;
+    const totalQty = validLines.reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+    const totalVal = validLines.reduce(
+      (sum, l) => sum + (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0),
+      0
+    );
+
+    const draftRecord: BulkStockInFileRecord = {
+      id: 'draft',
+      refNumber: refStr,
+      date: bulkInDate || todayStr,
+      timestamp: new Date().toISOString(),
+      branchCode: bulkInBranch,
+      branchName,
+      supplierOrSource: bulkInSource.trim() || 'Supplier Delivery',
+      performedBy: currentUser.name || 'Super Admin',
+      notes: bulkInNotes.trim() || 'Bulk stock delivery draft (Stock In)',
+      totalQtyAdded: totalQty,
+      totalValue: totalVal,
+      items: validLines.map((line, idx) => {
+        const curQty = getBulkLineCurrentQty(line) ?? 0;
+        const qty = Number(line.quantity) || 0;
+        return {
+          id: `draft-${idx}`,
+          date: bulkInDate || todayStr,
+          timestamp: new Date().toISOString(),
+          movementType: 'STOCK_IN',
+          status: 'COMPLETED',
+          branchCode: bulkInBranch,
+          branchName,
+          fromBranchName: bulkInSource.trim() || 'Supplier Delivery',
+          toBranchCode: bulkInBranch,
+          toBranchName: branchName,
+          itemId: line.itemId || `draft-item-${idx}`,
+          itemCode: line.itemCode.trim() || undefined,
+          description: line.description.trim(),
+          category: line.category.trim() || 'GENERAL',
+          batchNo: line.batchNo.trim(),
+          expiryDate: normalizeExpiryDate(line.expiryDate) || line.expiryDate.trim() || undefined,
+          uom: line.uom || 'Pack',
+          unitPrice: Number(line.unitPrice) || 0,
+          quantity: qty,
+          previousQty: curQty,
+          newQty: curQty + qty,
+          refNumber: refStr,
+          performedBy: currentUser.name || 'Super Admin',
+          notes: bulkInNotes.trim() || 'Bulk stock delivery (Stock In)',
+        };
+      }),
+    };
+
+    handleExportSingleBulkInFileXlsx(draftRecord);
+  };
+
   const handleCopyGoogleSheetTsv = async () => {
     if (googleSheetRows.length === 0) {
       showErrorAlert(
@@ -1565,6 +2057,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
           },
         })),
         refNumber: importRefNumber.trim() || undefined,
+        fileName: importFileName.trim() || undefined,
       });
 
       const importedNearExpiry = actionableRows.filter(
@@ -1990,6 +2483,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
     setBulkInRef(`DEL-${nowDate.slice(2).replace(/-/g, '')}`);
     setBulkInSource('Supplier Delivery');
     setBulkInNotes('');
+    setBulkInSourceFileName('');
     setBulkInLines([createEmptyBulkInLine()]);
     setIsBulkPickerOpen(true);
     setBulkPickerSearch('');
@@ -1998,6 +2492,191 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
       inventoryItems.some((i) => i.branchCode === preferredBranch) ? 'BRANCH' : 'CATALOG'
     );
     setShowBulkStockInModal(true);
+  };
+
+  const handleBulkInFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        showErrorAlert('Empty File', 'No worksheet found in the selected file.');
+        return;
+      }
+      const sheet = workbook.Sheets[firstSheetName];
+      const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
+      const headerRowIdx = matrix.findIndex((row) => {
+        if (!Array.isArray(row)) return false;
+        const norm = row.map((cell) =>
+          String(cell ?? '')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, '')
+        );
+        const hasDesc = norm.some((c) =>
+          ['description', 'stockitem', 'item', 'itemname', 'name'].includes(c)
+        );
+        const hasQty = norm.some((c) =>
+          ['qty', 'quantity', 'qtyadded', 'stockinqty', 'deliveryqty', 'stockqty'].includes(c)
+        );
+        return hasDesc || hasQty;
+      });
+
+      let jsonRows: Record<string, any>[] = [];
+      if (headerRowIdx > 0) {
+        const headers = matrix[headerRowIdx].map((h, i) =>
+          String(h ?? '').trim() || `COL_${i}`
+        );
+        jsonRows = matrix
+          .slice(headerRowIdx + 1)
+          .filter(
+            (r) =>
+              Array.isArray(r) &&
+              r.some((cell) => String(cell ?? '').trim() !== '')
+          )
+          .map((r) => {
+            const obj: Record<string, any> = {};
+            headers.forEach((h, i) => {
+              obj[h] = r[i] ?? '';
+            });
+            return obj;
+          });
+      } else {
+        jsonRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '' });
+      }
+
+      if (jsonRows.length === 0) {
+        showErrorAlert('No Rows Found', 'The uploaded file does not contain any stock rows.');
+        return;
+      }
+
+      const parsedLines: BulkStockInLine[] = [];
+      jsonRows.forEach((raw) => {
+        const rawDesc = getCellValueCI(raw, [
+          'Description',
+          'Stock Item',
+          'Item',
+          'Item Name',
+          'Name',
+        ]);
+        const rawCode = getCellValueCI(raw, ['Item Code', 'Code', 'SKU']);
+        const rawCat = getCellValueCI(raw, ['Category', 'Cat']);
+        const rawBatch = getCellValueCI(raw, ['Batch / Exp', 'Batch No', 'Batch']);
+        const rawExpiry = getCellValueCI(raw, [
+          'Expiry Date',
+          'Exp Date',
+          'Expiry',
+          'Expiration Date',
+          'Exp',
+        ]);
+        const rawUom = getCellValueCI(raw, ['UOM', 'Unit']);
+        const rawPrice = getCellValueCI(raw, ['Price', 'Unit Price', 'Cost']);
+        const rawQty = getCellValueCI(raw, [
+          'Qty Added (+)',
+          'Qty Added',
+          'Delivery Qty',
+          'Stock In Qty',
+          'Qty',
+          'Quantity',
+          'Stock Qty',
+        ]);
+
+        let description = String(rawDesc ?? '').trim();
+        let itemCode = String(rawCode ?? '').trim();
+        if (!description && !itemCode) return;
+        if (description.toUpperCase() === 'TOTAL') return;
+
+        const refByCode = itemCode
+          ? findStockReferenceByCode(itemCode, inventoryItems, bulkInBranch)
+          : undefined;
+        if (!description && refByCode) {
+          description = refByCode.description;
+        }
+        if (!description) return;
+
+        const refByDesc = !itemCode
+          ? findStockReferenceByDescription(description, inventoryItems, bulkInBranch)
+          : undefined;
+        if (!itemCode && refByDesc?.itemCode) {
+          itemCode = refByDesc.itemCode;
+        }
+        const refMatch = refByCode || refByDesc;
+
+        const batchNo = String(rawBatch ?? refMatch?.batchNo ?? '').trim();
+        const matchedBranch =
+          inventoryItems.find(
+            (w) =>
+              w.branchCode === bulkInBranch &&
+              (w.description || '').trim().toLowerCase() === description.toLowerCase() &&
+              (w.batchNo || '').trim().toLowerCase() === batchNo.toLowerCase()
+          ) ||
+          inventoryItems.find(
+            (w) =>
+              w.branchCode === bulkInBranch &&
+              ((itemCode &&
+                (w.itemCode || '').trim().toLowerCase() === itemCode.toLowerCase()) ||
+                (w.description || '').trim().toLowerCase() === description.toLowerCase())
+          );
+
+        const category = String(
+          rawCat ?? matchedBranch?.category ?? refMatch?.category ?? categoryOptions[0] ?? 'BEVERAGE'
+        )
+          .trim()
+          .toUpperCase();
+        const expiryDate =
+          normalizeExpiryDate(rawExpiry) ||
+          matchedBranch?.expiryDate ||
+          normalizeExpiryDate(batchNo) ||
+          '';
+        const uomRaw = String(rawUom ?? matchedBranch?.uom ?? refMatch?.uom ?? 'Pack').trim();
+        const matchedUom =
+          WAREHOUSE_UOMS.find((u) => u.toLowerCase() === uomRaw.toLowerCase()) ||
+          uomRaw ||
+          'Pack';
+        const unitPrice = Number(
+          rawPrice ?? matchedBranch?.unitPrice ?? refMatch?.unitPrice ?? 0
+        );
+        const qtyNum = Number(rawQty);
+        const quantity = Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : 1;
+
+        parsedLines.push({
+          id: `bulkin-${Date.now()}-${parsedLines.length}-${Math.random().toString(36).slice(2, 6)}`,
+          itemId: matchedBranch?.id,
+          itemCode,
+          description,
+          category,
+          batchNo,
+          expiryDate,
+          uom: matchedUom,
+          unitPrice: Number.isFinite(unitPrice) && unitPrice >= 0 ? unitPrice : 0,
+          quantity,
+        });
+      });
+
+      if (parsedLines.length === 0) {
+        showErrorAlert(
+          'No Valid Items',
+          'Could not find any item rows with a Description or Item Code in the uploaded file.'
+        );
+        return;
+      }
+
+      setBulkInSourceFileName(file.name);
+      setBulkInLines(parsedLines);
+      showActionSuccessToast(
+        `Loaded ${parsedLines.length} item(s) from "${file.name}"`
+      );
+    } catch (err) {
+      console.error('Bulk Stock In file parse error:', err);
+      showErrorAlert(
+        'Invalid File',
+        'Could not read the uploaded file. Please upload a valid .xlsx, .xls, or .csv file.'
+      );
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleBulkInBranchChange = (nextBranch: WarehouseBranchCode) => {
@@ -2269,12 +2948,17 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
 
     setIsSubmittingBulkIn(true);
     try {
+      const effectiveRef =
+        bulkInRef.trim() || `DEL-${todayStr.slice(2).replace(/-/g, '')}`;
+      const effectiveSource = bulkInSource.trim() || 'Supplier Delivery';
+      const effectiveDate = bulkInDate || todayStr;
       const summary = await onBulkStockIn({
         branchCode: bulkInBranch,
-        date: bulkInDate || todayStr,
-        refNumber: bulkInRef.trim() || `DEL-${todayStr.slice(2).replace(/-/g, '')}`,
-        supplierOrSource: bulkInSource.trim() || 'Supplier Delivery',
+        date: effectiveDate,
+        refNumber: effectiveRef,
+        supplierOrSource: effectiveSource,
         notes: bulkInNotes.trim() || undefined,
+        sourceFileName: bulkInSourceFileName.trim() || undefined,
         lines: validLines.map((line) => ({
           itemId: line.itemId,
           itemCode: line.itemCode.trim() || undefined,
@@ -2289,6 +2973,43 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
       });
 
       setShowBulkStockInModal(false);
+
+      if (summary.createdMovements && summary.createdMovements.length > 0) {
+        const sortedItems = [...summary.createdMovements].sort((a, b) =>
+          (a.description || '').localeCompare(b.description || '')
+        );
+        const sample = sortedItems[0];
+        const createdFile: BulkStockInFileRecord = {
+          id: summary.bulkBatchId
+            ? `batch:${summary.bulkBatchId}__${sample.branchCode}`
+            : `batch:${Date.now()}`,
+          bulkBatchId: summary.bulkBatchId || sample.bulkBatchId,
+          sourceFileName:
+            bulkInSourceFileName.trim() || sample.sourceFileName || undefined,
+          refNumber: summary.refNumber || sample.refNumber || effectiveRef,
+          date: sample.date || effectiveDate,
+          timestamp: sample.timestamp || new Date().toISOString(),
+          branchCode: sample.branchCode,
+          branchName:
+            sample.branchName || getBranchByCode(sample.branchCode)?.name || sample.branchCode,
+          supplierOrSource: sample.fromBranchName?.trim() || effectiveSource,
+          performedBy: sample.performedBy || currentUser.name || 'Super Admin',
+          notes: sample.notes || bulkInNotes.trim() || 'Bulk stock delivery (Stock In)',
+          items: sortedItems,
+          totalQtyAdded: sortedItems.reduce(
+            (sum, m) => sum + (Number(m.quantity) || 0),
+            0
+          ),
+          totalValue: sortedItems.reduce(
+            (sum, m) => sum + (Number(m.quantity) || 0) * (Number(m.unitPrice) || 0),
+            0
+          ),
+        };
+        setSubTab('bulkInFiles');
+        setBulkInFileDetailSearch('');
+        setViewingBulkInFile(createdFile);
+      }
+
       showActionSuccessToast(
         `Bulk Stock In saved: +${summary.totalQtyAdded.toLocaleString()} qty (${summary.updatedCount} updated, ${summary.createdCount} added)`
       );
@@ -3478,6 +4199,24 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                 Movement Ledger
                 <span className="font-mono text-[10px] opacity-80 tabular-nums">
                   ({stockMovements.length})
+                </span>
+              </button>
+            )}
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => setSubTab('bulkInFiles')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                  subTab === 'bulkInFiles'
+                    ? 'bg-zinc-950 text-amber-400 shadow-2xs'
+                    : 'text-zinc-600 hover:text-zinc-950'
+                }`}
+                title="View Bulk Stock In delivery files and download Excel spreadsheets"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Bulk Stock In Files
+                <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                  ({bulkStockInFiles.length})
                 </span>
               </button>
             )}
@@ -5429,6 +6168,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                   const branchFrom = getLedgerBranchFrom(mov);
                   const branchTo = getLedgerBranchTo(mov);
                   const hasNotes = Boolean(mov.notes && mov.notes.trim().length > 0);
+                  const bulkFile = isSuperAdmin ? bulkFileByMovementId.get(mov.id) : undefined;
                   return (
                     <div key={`mob-mov-${mov.id}`} className="p-3.5 space-y-2.5 bg-white">
                       <div className="flex items-start justify-between gap-2">
@@ -5493,7 +6233,31 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                         <span className="text-[11px] text-zinc-600">
                           By: <strong className="text-zinc-900">{mov.performedBy}</strong>
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {bulkFile && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBulkInFileDetailSearch('');
+                                  setViewingBulkInFile(bulkFile);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                              >
+                                <FileSpreadsheet className="w-3 h-3" />
+                                Bulk File
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleExportSingleBulkInFileXlsx(bulkFile)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                                title="Download Bulk Stock In Excel (.xlsx)"
+                              >
+                                <Download className="w-3 h-3" />
+                                Excel
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => setViewingRemarksEntry(mov)}
@@ -5562,6 +6326,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                       const branchFrom = getLedgerBranchFrom(mov);
                       const branchTo = getLedgerBranchTo(mov);
                       const hasNotes = Boolean(mov.notes && mov.notes.trim().length > 0);
+                      const bulkFile = isSuperAdmin ? bulkFileByMovementId.get(mov.id) : undefined;
                       return (
                         <tr key={mov.id} className="hover:bg-amber-50/40">
                           <td className="px-3 py-2 font-mono text-zinc-700 whitespace-nowrap">
@@ -5611,19 +6376,45 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                             {mov.newQty}
                           </td>
                           <td className="px-3 py-2 text-center whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => setViewingRemarksEntry(mov)}
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-bold cursor-pointer transition-colors ${
-                                hasNotes
-                                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
-                                  : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-500 border-zinc-200'
-                              }`}
-                              title={hasNotes ? 'View remarks' : 'No remarks recorded — click for details'}
-                            >
-                              <Eye className="w-3 h-3" />
-                              View
-                            </button>
+                            <div className="inline-flex items-center gap-1">
+                              {bulkFile && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBulkInFileDetailSearch('');
+                                      setViewingBulkInFile(bulkFile);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold cursor-pointer transition-colors"
+                                    title={`View Bulk Stock In File (${bulkFile.refNumber})`}
+                                  >
+                                    <FileSpreadsheet className="w-3 h-3" />
+                                    File
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleExportSingleBulkInFileXlsx(bulkFile)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer transition-colors"
+                                    title={`Download ${bulkFile.refNumber} as Excel (.xlsx)`}
+                                  >
+                                    <Download className="w-3 h-3" />
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setViewingRemarksEntry(mov)}
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-bold cursor-pointer transition-colors ${
+                                  hasNotes
+                                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                                    : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-500 border-zinc-200'
+                                }`}
+                                title={hasNotes ? 'View remarks' : 'No remarks recorded — click for details'}
+                              >
+                                <Eye className="w-3 h-3" />
+                                View
+                              </button>
+                            </div>
                           </td>
                           <td className="px-3 py-2 text-zinc-700 whitespace-nowrap">
                             {mov.performedBy}
@@ -5653,6 +6444,344 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                         </tr>
                       );
                     })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 4: BULK STOCK IN FILES (SUPER ADMIN)                              */}
+      {/* ===================================================================== */}
+      {subTab === 'bulkInFiles' && isSuperAdmin && (
+        <div className="bg-white rounded-xl border border-zinc-200 shadow-2xs overflow-hidden">
+          <div className="px-3.5 py-2.5 border-b border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <div className="relative flex-1 min-w-[170px] w-full sm:w-auto sm:max-w-xs">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={bulkFilesSearch}
+                  onChange={(e) => setBulkFilesSearch(e.target.value)}
+                  placeholder="Search DR/Ref #, supplier, item..."
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
+                />
+              </div>
+
+              <select
+                value={bulkFilesBranchFilter}
+                onChange={(e) => setBulkFilesBranchFilter(e.target.value)}
+                className="w-full sm:w-auto px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs font-bold text-zinc-800"
+              >
+                <option value="ALL">All Branches</option>
+                <optgroup label="Warehouse Branches (Monitored)">
+                  {WAREHOUSE_BRANCHES.map((b) => (
+                    <option key={b.code} value={b.code}>
+                      {b.name} ({b.code})
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Store Branches">
+                  {STORE_BRANCHES.map((b) => (
+                    <option key={b.code} value={b.code}>
+                      {b.name} ({b.code})
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="date"
+                  value={bulkFilesStartDate}
+                  onChange={(e) => setBulkFilesStartDate(e.target.value)}
+                  title="From delivery date"
+                  className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white font-mono text-xs font-bold text-zinc-800"
+                />
+                <span className="text-[11px] font-bold text-zinc-400">to</span>
+                <input
+                  type="date"
+                  value={bulkFilesEndDate}
+                  onChange={(e) => setBulkFilesEndDate(e.target.value)}
+                  title="To delivery date"
+                  className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white font-mono text-xs font-bold text-zinc-800"
+                />
+                {(bulkFilesStartDate || bulkFilesEndDate || bulkFilesSearch || bulkFilesBranchFilter !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkFilesSearch('');
+                      setBulkFilesBranchFilter('ALL');
+                      setBulkFilesStartDate('');
+                      setBulkFilesEndDate('');
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-zinc-200 hover:bg-zinc-300 text-xs font-bold whitespace-nowrap cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleBulkExportAllBulkInFilesXlsx}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-colors"
+                title="Download all filtered Bulk Stock In files in one multi-sheet Excel workbook"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Export All Excel
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenBulkStockInModal}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 border border-zinc-950 text-xs font-black whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Bulk Stock In
+              </button>
+            </div>
+          </div>
+
+          {/* Summary Bar */}
+          <div className="px-3.5 py-2 border-b border-zinc-200 bg-emerald-50/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold">
+              <span className="px-2 py-0.5 rounded bg-white border border-zinc-200 text-zinc-800">
+                Files: {filteredBulkStockInFiles.length}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-white border border-zinc-200 text-zinc-800">
+                Line Items:{' '}
+                {filteredBulkStockInFiles
+                  .reduce((sum, f) => sum + f.items.length, 0)
+                  .toLocaleString()}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-200 text-emerald-800">
+                Total Stock In: +
+                {filteredBulkStockInFiles
+                  .reduce((sum, f) => sum + f.totalQtyAdded, 0)
+                  .toLocaleString()}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-950">
+                Total Value: ₱
+                {filteredBulkStockInFiles
+                  .reduce((sum, f) => sum + f.totalValue, 0)
+                  .toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+              </span>
+            </div>
+            <span className="text-[11px] text-zinc-500">
+              Click <strong>View File</strong> to inspect items or <strong>Download Excel</strong> to export a batch.
+            </span>
+          </div>
+
+          {filteredBulkStockInFiles.length === 0 ? (
+            <div className="p-8 text-center space-y-2.5 text-xs text-zinc-500">
+              <div className="font-bold text-zinc-800">
+                No Bulk Stock In files found.
+              </div>
+              <p>
+                Record a delivery using <strong>Bulk Stock In</strong> and its batch file will appear here ready for viewing and Excel download.
+              </p>
+              <button
+                type="button"
+                onClick={handleOpenBulkStockInModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" />
+                Record Bulk Stock In
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Mobile Cards */}
+              <div className="md:hidden divide-y divide-zinc-200">
+                {filteredBulkStockInFiles.map((file) => (
+                  <div key={`mob-bulk-${file.id}`} className="p-3.5 space-y-2.5 bg-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black uppercase">
+                            <ArrowDownToLine className="w-3 h-3" /> Bulk Stock In
+                          </span>
+                          <span className="font-mono text-[11px] text-zinc-500">{file.date}</span>
+                        </div>
+                        <div className="font-mono text-sm font-black text-zinc-950 mt-1 break-all">
+                          {file.refNumber}
+                        </div>
+                        {file.sourceFileName && (
+                          <div className="text-[10px] font-mono font-bold text-emerald-700 truncate">
+                            File: {file.sourceFileName}
+                          </div>
+                        )}
+                        <div className="text-[11px] font-bold text-zinc-800">
+                          {file.branchName}{' '}
+                          <span className="font-mono text-[10px] text-zinc-400">
+                            ({file.branchCode})
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-600">
+                          From: <strong>{file.supplierOrSource}</strong>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div className="font-mono text-base font-black text-emerald-700 tabular-nums">
+                          +{file.totalQtyAdded.toLocaleString()}
+                        </div>
+                        <div className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                          {file.items.length} item(s)
+                        </div>
+                        {file.totalValue > 0 && (
+                          <div className="text-[10px] font-mono font-bold text-zinc-700 tabular-nums">
+                            ₱{file.totalValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-zinc-700 bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5">
+                      <span className="font-semibold text-zinc-900">
+                        {file.items[0]?.description || '—'}
+                      </span>
+                      {file.items.length > 1 ? ` (+${file.items.length - 1} more)` : ''}
+                      <div className="text-[10px] text-zinc-500 mt-0.5">
+                        By: <strong>{file.performedBy}</strong>
+                        {file.notes ? ` · ${file.notes}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBulkInFileDetailSearch('');
+                          setViewingBulkInFile(file);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-amber-400 text-[11px] font-bold cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> View File
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportSingleBulkInFileXlsx(file)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Download Excel
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-zinc-950 text-amber-400 uppercase text-[10px] tracking-wider">
+                      <th className="px-3 py-2 font-black">Delivery Date</th>
+                      <th className="px-3 py-2 font-black">DR / Ref #</th>
+                      <th className="px-3 py-2 font-black">Receiving Branch</th>
+                      <th className="px-3 py-2 font-black">Supplier / Source</th>
+                      <th className="px-3 py-2 font-black">Items Summary</th>
+                      <th className="px-3 py-2 font-black text-right">Qty Added</th>
+                      <th className="px-3 py-2 font-black text-right">Total Value</th>
+                      <th className="px-3 py-2 font-black">Recorded By</th>
+                      <th className="px-3 py-2 font-black text-right">File Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200">
+                    {filteredBulkStockInFiles.map((file) => (
+                      <tr key={file.id} className="hover:bg-emerald-50/35">
+                        <td className="px-3 py-2 font-mono text-zinc-700 whitespace-nowrap">
+                          <div>{file.date}</div>
+                          {file.timestamp && (
+                            <div className="text-[10px] text-zinc-400">
+                              {formatStrDateTime(file.timestamp)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <div className="font-mono font-black text-zinc-950">
+                            {file.refNumber}
+                          </div>
+                          {file.sourceFileName && (
+                            <div
+                              className="text-[10px] font-mono font-bold text-emerald-700 max-w-[190px] truncate"
+                              title={file.sourceFileName}
+                            >
+                              File: {file.sourceFileName}
+                            </div>
+                          )}
+                          {file.notes && (
+                            <div
+                              className="text-[10px] text-zinc-500 max-w-[180px] truncate"
+                              title={file.notes}
+                            >
+                              {file.notes}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span className="font-bold text-zinc-900">{file.branchName}</span>{' '}
+                          <span className="font-mono text-[10px] text-zinc-400">
+                            ({file.branchCode})
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-zinc-700 font-medium whitespace-nowrap">
+                          {file.supplierOrSource}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-semibold text-zinc-900">
+                            {file.items[0]?.description || '—'}
+                            {file.items.length > 1 ? ` (+${file.items.length - 1})` : ''}
+                          </div>
+                          <div className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                            {file.items.length} line item(s)
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-black tabular-nums whitespace-nowrap text-emerald-700">
+                          +{file.totalQtyAdded.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap text-zinc-900">
+                          ₱
+                          {file.totalValue.toLocaleString(undefined, {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </td>
+                        <td className="px-3 py-2 text-zinc-700 whitespace-nowrap">
+                          {file.performedBy}
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBulkInFileDetailSearch('');
+                                setViewingBulkInFile(file);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-950 hover:bg-zinc-800 text-amber-400 text-[10px] font-black uppercase cursor-pointer"
+                              title="Inspect all items inside this Bulk Stock In file"
+                            >
+                              <Eye className="w-3 h-3" /> View File
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleExportSingleBulkInFileXlsx(file)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase cursor-pointer"
+                              title="Download this Bulk Stock In file as Excel (.xlsx)"
+                            >
+                              <Download className="w-3 h-3" /> Excel
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -6637,18 +7766,55 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-zinc-200 text-[11px] text-zinc-500">
-                <span>
-                  Recorded by: <strong className="text-zinc-800">{viewingRemarksEntry.performedBy}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setViewingRemarksEntry(null)}
-                  className="px-3.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-amber-400 text-xs font-bold uppercase cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
+              {(() => {
+                const linkedBulkFile = isSuperAdmin
+                  ? bulkFileByMovementId.get(viewingRemarksEntry.id)
+                  : undefined;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200 text-[11px] text-zinc-500">
+                    <span>
+                      Recorded by:{' '}
+                      <strong className="text-zinc-800">
+                        {viewingRemarksEntry.performedBy}
+                      </strong>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {linkedBulkFile && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewingRemarksEntry(null);
+                              setSubTab('bulkInFiles');
+                              setBulkInFileDetailSearch('');
+                              setViewingBulkInFile(linkedBulkFile);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold cursor-pointer"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
+                            View Bulk File
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportSingleBulkInFileXlsx(linkedBulkFile)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Excel
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setViewingRemarksEntry(null)}
+                        className="px-3.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-amber-400 text-xs font-bold uppercase cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -8471,17 +9637,82 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                     <Plus className="w-3.5 h-3.5" />
                     Add Blank Row
                   </button>
-                </div>
 
-                {bulkInLines.length > 0 && (
+                  <label
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 text-xs font-bold cursor-pointer transition-colors"
+                    title="Upload an .xlsx, .xls, or .csv delivery file to load Bulk Stock In items"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload Excel / CSV
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      onChange={handleBulkInFileUpload}
+                      className="hidden"
+                    />
+                  </label>
+
                   <button
                     type="button"
-                    onClick={() => setBulkInLines([createEmptyBulkInLine()])}
-                    className="text-[11px] font-bold text-zinc-500 hover:text-rose-600 cursor-pointer"
+                    onClick={handleDownloadStockImportTemplate}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-800 border border-zinc-300 text-xs font-bold cursor-pointer transition-colors"
+                    title="Download sample Excel template for Bulk Stock In upload"
                   >
-                    Reset List
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Template
                   </button>
-                )}
+
+                  <button
+                    type="button"
+                    onClick={handleExportCurrentBulkDraftXlsx}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold cursor-pointer transition-colors"
+                    title="Download current Bulk Stock In delivery list as Excel (.xlsx)"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Excel
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBulkStockInModal(false);
+                      setSubTab('bulkInFiles');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-amber-400 text-xs font-bold cursor-pointer transition-colors"
+                    title="Open saved Bulk Stock In files to view and export Excel"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    View Bulk Files ({bulkStockInFiles.length})
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {bulkInSourceFileName && (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-50 border border-sky-200 text-sky-900 font-mono text-[11px] font-bold">
+                      {bulkInSourceFileName}
+                      <button
+                        type="button"
+                        onClick={() => setBulkInSourceFileName('')}
+                        className="text-sky-600 hover:text-rose-600 cursor-pointer"
+                        title="Clear attached filename"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  )}
+                  {bulkInLines.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkInSourceFileName('');
+                        setBulkInLines([createEmptyBulkInLine()]);
+                      }}
+                      className="text-[11px] font-bold text-zinc-500 hover:text-rose-600 cursor-pointer"
+                    >
+                      Reset List
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Scrollable Split Body: Optional Multi-Select Picker + Delivery Line Items */}
@@ -8978,6 +10209,274 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
           </div>
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* SUPER ADMIN BULK STOCK IN FILE VIEWER MODAL                           */}
+      {/* ===================================================================== */}
+      {viewingBulkInFile && isSuperAdmin && (() => {
+        const detailQ = bulkInFileDetailSearch.trim().toLowerCase();
+        const filteredItems = detailQ
+          ? viewingBulkInFile.items.filter(
+              (item) =>
+                (item.description || '').toLowerCase().includes(detailQ) ||
+                (item.itemCode || '').toLowerCase().includes(detailQ) ||
+                (item.category || '').toLowerCase().includes(detailQ) ||
+                (item.batchNo || '').toLowerCase().includes(detailQ)
+            )
+          : viewingBulkInFile.items;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/75 backdrop-blur-xs p-2 sm:p-4">
+            <div className="bg-white rounded-xl border-2 border-zinc-950 shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col max-h-[92vh]">
+              <div className="bg-zinc-950 text-amber-400 px-4 py-3 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <FileSpreadsheet className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-black uppercase tracking-wider truncate">
+                      Bulk Stock In File · {viewingBulkInFile.refNumber}
+                    </h3>
+                    <div className="text-[11px] font-mono text-zinc-300 truncate">
+                      {viewingBulkInFile.branchName} ({viewingBulkInFile.branchCode}) ·{' '}
+                      {viewingBulkInFile.date} · From {viewingBulkInFile.supplierOrSource}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingBulkInFile(null)}
+                  className="text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                  title="Close File Viewer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Metadata Header Strip */}
+              <div className="px-4 py-2.5 bg-zinc-50 border-b border-zinc-200 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs shrink-0">
+                <div>
+                  <span className="block text-[10px] font-black uppercase text-zinc-500">
+                    DR / Ref #
+                  </span>
+                  <span className="font-mono font-black text-zinc-950">
+                    {viewingBulkInFile.refNumber}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-black uppercase text-zinc-500">
+                    Receiving Branch
+                  </span>
+                  <span className="font-bold text-zinc-900">
+                    {viewingBulkInFile.branchName} ({viewingBulkInFile.branchCode})
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-black uppercase text-zinc-500">
+                    Supplier / Source
+                  </span>
+                  <span className="font-semibold text-zinc-900">
+                    {viewingBulkInFile.supplierOrSource}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-black uppercase text-zinc-500">
+                    Recorded By
+                  </span>
+                  <span className="font-semibold text-zinc-900">
+                    {viewingBulkInFile.performedBy}
+                    {viewingBulkInFile.timestamp && (
+                      <span className="block font-mono text-[10px] text-zinc-500 font-normal">
+                        {formatStrDateTime(viewingBulkInFile.timestamp)}
+                      </span>
+                    )}
+                  </span>
+                </div>
+                {(viewingBulkInFile.notes || viewingBulkInFile.sourceFileName) && (
+                  <div className="col-span-2 sm:col-span-4 pt-1 border-t border-zinc-200 text-[11px] text-zinc-700 flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {viewingBulkInFile.sourceFileName && (
+                      <span>
+                        <span className="font-black uppercase text-[10px] text-zinc-500 mr-1.5">
+                          Source File:
+                        </span>
+                        <span className="font-mono font-bold text-emerald-800">
+                          {viewingBulkInFile.sourceFileName}
+                        </span>
+                      </span>
+                    )}
+                    {viewingBulkInFile.notes && (
+                      <span>
+                        <span className="font-black uppercase text-[10px] text-zinc-500 mr-1.5">
+                          Notes:
+                        </span>
+                        {viewingBulkInFile.notes}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Search Inside File */}
+              <div className="px-4 py-2 border-b border-zinc-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="relative flex-1 min-w-[200px] max-w-sm">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={bulkInFileDetailSearch}
+                    onChange={(e) => setBulkInFileDetailSearch(e.target.value)}
+                    placeholder="Filter items inside this file..."
+                    className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+                </div>
+                <div className="text-[11px] font-mono text-zinc-500 tabular-nums">
+                  Showing {filteredItems.length} of {viewingBulkInFile.items.length} item(s)
+                </div>
+              </div>
+
+              {/* Items List */}
+              <div className="flex-1 overflow-y-auto">
+                <div className="md:hidden divide-y divide-zinc-200">
+                  {filteredItems.map((item, idx) => {
+                    const qty = Number(item.quantity) || 0;
+                    const price = Number(item.unitPrice) || 0;
+                    const exp = resolveMovementExpiryDate(item);
+                    return (
+                      <div key={`mob-file-item-${item.id}`} className="p-3 space-y-1 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-bold text-zinc-950 break-words">
+                              {idx + 1}. {item.description}
+                            </div>
+                            <div className="text-[10px] font-mono text-zinc-500">
+                              {item.itemCode || 'NO CODE'} · {item.category}
+                              {item.batchNo ? ` · Batch ${item.batchNo}` : ''}
+                              {exp ? ` · Exp ${exp}` : ''}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-mono text-sm font-black text-emerald-700 tabular-nums">
+                              +{qty} {item.uom}
+                            </div>
+                            <div className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                              {item.previousQty} → <strong className="text-zinc-900">{item.newQty}</strong>
+                            </div>
+                          </div>
+                        </div>
+                        {price > 0 && (
+                          <div className="text-[10px] font-mono text-zinc-600 text-right">
+                            Unit: ₱{price.toFixed(2)} · Line: ₱{(qty * price).toFixed(2)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <table className="hidden md:table w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-zinc-100 text-zinc-700 uppercase text-[10px] font-black border-b border-zinc-200">
+                    <tr>
+                      <th className="px-3 py-2 w-10 text-center">#</th>
+                      <th className="px-3 py-2 w-24">Code</th>
+                      <th className="px-3 py-2">Description</th>
+                      <th className="px-3 py-2">Category</th>
+                      <th className="px-3 py-2">Batch / Exp</th>
+                      <th className="px-3 py-2 text-center">UOM</th>
+                      <th className="px-3 py-2 text-right">Prev</th>
+                      <th className="px-3 py-2 text-right">Qty (+)</th>
+                      <th className="px-3 py-2 text-right">New</th>
+                      <th className="px-3 py-2 text-right">Price</th>
+                      <th className="px-3 py-2 text-right">Line Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200">
+                    {filteredItems.map((item, idx) => {
+                      const qty = Number(item.quantity) || 0;
+                      const price = Number(item.unitPrice) || 0;
+                      const exp = resolveMovementExpiryDate(item);
+                      return (
+                        <tr key={`desk-file-item-${item.id}`} className="hover:bg-zinc-50">
+                          <td className="px-3 py-2 text-center font-mono text-zinc-500">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-zinc-600 whitespace-nowrap">
+                            {item.itemCode || '—'}
+                          </td>
+                          <td className="px-3 py-2 font-bold text-zinc-950">
+                            {item.description}
+                          </td>
+                          <td className="px-3 py-2 text-[11px] text-zinc-700 whitespace-nowrap">
+                            {item.category}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-zinc-600 whitespace-nowrap">
+                            {item.batchNo || '—'}
+                            {exp ? (
+                              <span className="block text-[10px] text-amber-800">Exp: {exp}</span>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2 text-center font-semibold text-zinc-700 whitespace-nowrap">
+                            {item.uom}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-500">
+                            {Number(item.previousQty) || 0}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-black tabular-nums text-emerald-700">
+                            +{qty.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-black tabular-nums text-zinc-950">
+                            {Number(item.newQty) || 0}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-700 whitespace-nowrap">
+                            ₱{price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-bold tabular-nums text-zinc-950 whitespace-nowrap">
+                            ₱{(qty * price).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Footer */}
+              <div className="px-4 py-3 border-t border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                <div className="flex flex-wrap items-center gap-2 font-mono font-bold text-[11px]">
+                  <span className="px-2 py-0.5 rounded bg-zinc-200 text-zinc-900">
+                    Items: {viewingBulkInFile.items.length}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    Total Stock In: +{viewingBulkInFile.totalQtyAdded.toLocaleString()}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300">
+                    Total Value: ₱
+                    {viewingBulkInFile.totalValue.toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setViewingBulkInFile(null)}
+                    className="px-3.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 font-bold uppercase cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportSingleBulkInFileXlsx(viewingBulkInFile)}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Excel (.xlsx)
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

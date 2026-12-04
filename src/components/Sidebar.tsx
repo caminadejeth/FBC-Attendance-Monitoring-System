@@ -211,7 +211,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             label: 'Warehouse & STR',
             icon: Package,
             badge: pendingWarehouseCount > 0 ? pendingWarehouseCount : undefined,
-            description: 'Branch stock & 1/4 STR transfers',
+            description: 'Stock, Bulk Stock In files & STRs',
           },
           {
             id: 'store-tickets',

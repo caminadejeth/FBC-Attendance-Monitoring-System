@@ -1604,9 +1604,22 @@ export default function App() {
       item: Omit<WarehouseInventoryItem, 'id' | 'updatedAt' | 'updatedBy'>;
     }>;
     refNumber?: string;
-  }): Promise<{ createdCount: number; updatedCount: number; categoriesAdded: number }> => {
+    fileName?: string;
+  }): Promise<{
+    createdCount: number;
+    updatedCount: number;
+    categoriesAdded: number;
+    bulkBatchId: string;
+    createdMovements: StockMovementEntry[];
+  }> => {
     if (currentUser?.role !== 'ADMIN') {
-      return { createdCount: 0, updatedCount: 0, categoriesAdded: 0 };
+      return {
+        createdCount: 0,
+        updatedCount: 0,
+        categoriesAdded: 0,
+        bulkBatchId: '',
+        createdMovements: [],
+      };
     }
 
     const nowIso = new Date().toISOString();
@@ -1614,6 +1627,8 @@ export default function App() {
     const compactDate = today.replace(/-/g, '');
     const performer = currentUser.name || 'Super Admin';
     const importRef = params.refNumber?.trim() || `IMP-${compactDate}`;
+    const importBatchId = `imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const cleanFileName = params.fileName?.trim() || undefined;
 
     // 1. Register any new categories encountered in import
     const existingCatNames = new Set(
@@ -1693,8 +1708,12 @@ export default function App() {
             previousQty: prevQty,
             newQty: nextQty,
             refNumber: importRef,
+            ...(isIn ? { bulkBatchId: importBatchId } : {}),
+            ...(cleanFileName ? { sourceFileName: cleanFileName } : {}),
             performedBy: performer,
-            notes: 'Updated via Super Admin Stock Import',
+            notes: cleanFileName
+              ? `Updated via Super Admin Stock Import (${cleanFileName})`
+              : 'Updated via Super Admin Stock Import',
           });
         }
       } else {
@@ -1731,7 +1750,9 @@ export default function App() {
             status: 'COMPLETED',
             branchCode: newDoc.branchCode,
             branchName: newDoc.branchName,
-            fromBranchName: 'Bulk Stock Import',
+            fromBranchName: cleanFileName
+              ? `Excel Import (${cleanFileName})`
+              : 'Bulk Stock Import',
             toBranchCode: newDoc.branchCode,
             toBranchName: newDoc.branchName,
             itemId: newDoc.id,
@@ -1745,8 +1766,12 @@ export default function App() {
             previousQty: 0,
             newQty,
             refNumber: importRef,
+            bulkBatchId: importBatchId,
+            ...(cleanFileName ? { sourceFileName: cleanFileName } : {}),
             performedBy: performer,
-            notes: 'Quick-added via Super Admin Stock Import',
+            notes: cleanFileName
+              ? `Quick-added via Super Admin Stock Import (${cleanFileName})`
+              : 'Quick-added via Super Admin Stock Import',
           });
         }
       }
@@ -1779,6 +1804,8 @@ export default function App() {
       createdCount,
       updatedCount,
       categoriesAdded: newCategoryDocs.length,
+      bulkBatchId: importBatchId,
+      createdMovements: newMovements,
     };
   };
 
@@ -1858,6 +1885,7 @@ export default function App() {
     refNumber: string;
     supplierOrSource?: string;
     notes?: string;
+    sourceFileName?: string;
     lines: Array<{
       itemId?: string;
       itemCode?: string;
@@ -1870,16 +1898,37 @@ export default function App() {
       quantity: number;
       reorderLevel?: number;
     }>;
-  }): Promise<{ updatedCount: number; createdCount: number; totalQtyAdded: number }> => {
+  }): Promise<{
+    updatedCount: number;
+    createdCount: number;
+    totalQtyAdded: number;
+    bulkBatchId: string;
+    refNumber: string;
+    createdMovements: StockMovementEntry[];
+  }> => {
     if (currentUser?.role !== 'ADMIN') {
-      return { updatedCount: 0, createdCount: 0, totalQtyAdded: 0 };
+      return {
+        updatedCount: 0,
+        createdCount: 0,
+        totalQtyAdded: 0,
+        bulkBatchId: '',
+        refNumber: '',
+        createdMovements: [],
+      };
     }
 
     const validLines = params.lines.filter(
       (line) => line.description.trim() && (Number(line.quantity) || 0) > 0
     );
     if (validLines.length === 0) {
-      return { updatedCount: 0, createdCount: 0, totalQtyAdded: 0 };
+      return {
+        updatedCount: 0,
+        createdCount: 0,
+        totalQtyAdded: 0,
+        bulkBatchId: '',
+        refNumber: '',
+        createdMovements: [],
+      };
     }
 
     const nowIso = new Date().toISOString();
@@ -1889,6 +1938,8 @@ export default function App() {
     const refNum =
       params.refNumber.trim() || `DEL-${deliveryDate.replace(/-/g, '').slice(2)}`;
     const fromSource = params.supplierOrSource?.trim() || 'Supplier / Bulk Delivery';
+    const bulkBatchId = `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const cleanSourceFileName = params.sourceFileName?.trim() || undefined;
 
     const existingCatNames = new Set(
       warehouseCategories.map((c) => c.name.trim().toUpperCase())
@@ -2002,6 +2053,9 @@ export default function App() {
           previousQty: prevQty,
           newQty: nextQty,
           refNumber: refNum,
+          bulkBatchId,
+          ...(cleanSourceFileName ? { sourceFileName: cleanSourceFileName } : {}),
+          ...(updatedDoc.expiryDate ? { expiryDate: updatedDoc.expiryDate } : {}),
           performedBy: performer,
           notes: params.notes?.trim() || 'Bulk stock delivery (Stock In)',
         });
@@ -2063,6 +2117,9 @@ export default function App() {
           previousQty: 0,
           newQty: delta,
           refNumber: refNum,
+          bulkBatchId,
+          ...(cleanSourceFileName ? { sourceFileName: cleanSourceFileName } : {}),
+          ...(newDoc.expiryDate ? { expiryDate: newDoc.expiryDate } : {}),
           performedBy: performer,
           notes: params.notes?.trim() || 'Bulk stock delivery (Stock In)',
         });
@@ -2096,7 +2153,14 @@ export default function App() {
       'Warehouse'
     );
 
-    return { updatedCount, createdCount, totalQtyAdded };
+    return {
+      updatedCount,
+      createdCount,
+      totalQtyAdded,
+      bulkBatchId,
+      refNumber: refNum,
+      createdMovements: newMovements,
+    };
   };
 
   const handleCreateStockTransfer = async (

@@ -221,6 +221,9 @@
         "newQty": { "type": "number" },
         "refNumber": { "type": "string" },
         "transferNumber": { "type": "string" },
+        "bulkBatchId": { "type": "string" },
+        "sourceFileName": { "type": "string" },
+        "expiryDate": { "type": "string" },
         "performedBy": { "type": "string" },
         "notes": { "type": "string" }
       },

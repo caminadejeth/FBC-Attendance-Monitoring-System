@@ -349,6 +349,9 @@ export interface StockMovementEntry {
   newQty: number;
   refNumber: string; // STR Ref # or Stock In/Out Ref #
   transferNumber?: string;
+  bulkBatchId?: string;
+  sourceFileName?: string;
+  expiryDate?: string;
   performedBy: string;
   notes?: string;
 }
