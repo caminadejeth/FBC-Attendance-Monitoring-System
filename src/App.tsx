@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { RefreshCw } from 'lucide-react';
 import {
   ActivityActionType,
   ActivityLog,
@@ -83,6 +84,7 @@ import {
 import { YellowCabCheckerboard } from './components/YellowCabBrand';
 import {
   subscribeCollection,
+  refreshCollectionOnce,
   saveDocument,
   saveDocuments,
   removeDocument,
@@ -112,6 +114,14 @@ export default function App() {
   // Authentication & Users State
   const [currentUser, setCurrentUser] = useState<User | null>(() =>
     loadFromStorage<User | null>('fbc_current_user', null)
+  );
+  const getDefaultTabForRole = (role?: UserRole): string => {
+    if (role === 'ADMIN') return 'overview';
+    if (role === 'BRANCH_MANAGER' || role === 'PAYROLL') return 'dtr-logs';
+    return 'my-punches';
+  };
+  const [activeTab, setActiveTab] = useState<string>(() =>
+    getDefaultTabForRole(currentUser?.role)
   );
   const [users, setUsers] = useState<User[]>(() =>
     loadFromStorage<User[]>('fbc_users', INITIAL_USERS)
@@ -167,7 +177,25 @@ export default function App() {
       defaultRecipient: DEFAULT_ADMIN_ALERT_EMAIL,
     });
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
-  const [historyScope, setHistoryScope] = useState<'RECENT' | 'ALL'>('RECENT');
+  const [historyScope, setHistoryScope] = useState<'30D' | '90D' | 'ALL'>('30D');
+  const [syncNonce, setSyncNonce] = useState(0);
+  const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
+  const lastUsersSyncedNonceRef = useRef(0);
+  const lastRoleSyncedNonceRef = useRef(0);
+
+  const handleRefreshUsers = async (): Promise<User[]> => {
+    const fresh = await refreshCollectionOnce<User>('users');
+    if (fresh.length > 0) {
+      setUsers(fresh);
+    }
+    return fresh;
+  };
+
+  const handleRefreshCloud = () => {
+    setIsRefreshingCloud(true);
+    setSyncNonce((n) => n + 1);
+    setTimeout(() => setIsRefreshingCloud(false), 1200);
+  };
 
   // Check server-side email transport readiness on mount
   useEffect(() => {
@@ -179,15 +207,21 @@ export default function App() {
     return subscribeFirestoreQuotaStatus(setFirestoreQuotaExceeded);
   }, []);
 
-  // Always subscribe to users so LoginScreen authentication works cleanly
+  // Load users via 15-min TTL cache (auto-refreshes if manually requested or on unknown login)
   useEffect(() => {
-    const unsubUsers = subscribeCollection('users', INITIAL_USERS, setUsers);
+    const isManualUsersSync = syncNonce > lastUsersSyncedNonceRef.current;
+    lastUsersSyncedNonceRef.current = syncNonce;
+    const unsubUsers = subscribeCollection('users', INITIAL_USERS, setUsers, {
+      mode: 'ttl',
+      ttlMs: 15 * 60_000,
+      forceRefresh: isManualUsersSync,
+    });
     return () => {
       unsubUsers();
     };
-  }, []);
+  }, [syncNonce]);
 
-  // Role-Gated & Date-Windowed Firestore Cloud Subscriptions (active only after sign-in)
+  // Role-Gated, Tab-Gated & Delta/TTL Firestore Cloud Subscriptions (active only after sign-in)
   useEffect(() => {
     if (!currentUser) {
       return;
@@ -195,57 +229,221 @@ export default function App() {
 
     const role = currentUser.role;
     const isAdmin = role === 'ADMIN';
+    const isStaffOnly = role === 'STAFF';
+    const isShiftMgr = role === 'SHIFT_MANAGER';
+    const isEmployeeScoped = isStaffOnly || isShiftMgr;
     const needsPunches = role === 'ADMIN' || role === 'BRANCH_MANAGER' || role === 'PAYROLL';
-    const isRecentWindow = historyScope === 'RECENT';
-    const cutoff90Days = getDateCutoffYYYYMMDD(90);
-    const cutoff60DaysIso = getDateCutoffISO(60);
-    const cutoff30DaysIso = getDateCutoffISO(30);
+    const isWarehouseTab = activeTab === 'warehouse-inventory';
+    const isTicketsTab = activeTab === 'store-tickets';
 
-    const unsubSummaries = subscribeCollection(
-      'summaries',
-      INITIAL_DAILY_SUMMARIES,
-      setSummaries,
-      isRecentWindow
-        ? { constraints: [where('date', '>=', cutoff90Days)], idbKey: 'summaries_recent_90d', skipSeedOnEmpty: true }
-        : undefined
+    const isManualSync = syncNonce > lastRoleSyncedNonceRef.current;
+    lastRoleSyncedNonceRef.current = syncNonce;
+
+    const cutoffDays = historyScope === '30D' ? 30 : historyScope === '90D' ? 90 : null;
+    const cutoffDate = cutoffDays ? getDateCutoffYYYYMMDD(cutoffDays) : undefined;
+    const cutoffISO = cutoffDays ? getDateCutoffISO(cutoffDays) : undefined;
+
+    const unsubSummaries = isEmployeeScoped
+      ? subscribeCollection('summaries', INITIAL_DAILY_SUMMARIES, setSummaries, {
+          constraints: [where('employeeId', '==', currentUser.employeeId)],
+          idbKey: `summaries_emp_${currentUser.employeeId}`,
+          skipSeedOnEmpty: true,
+          mode: 'ttl',
+          ttlMs: 5 * 60_000,
+          forceRefresh: isManualSync,
+        })
+      : subscribeCollection(
+          'summaries',
+          INITIAL_DAILY_SUMMARIES,
+          setSummaries,
+          cutoffDate
+            ? {
+                constraints: [where('date', '>=', cutoffDate)],
+                idbKey: `summaries_recent_${historyScope}`,
+                skipSeedOnEmpty: true,
+                mode: 'ttl',
+                ttlMs: 5 * 60_000,
+                forceRefresh: isManualSync,
+              }
+            : {
+                idbKey: 'summaries_all',
+                mode: 'ttl',
+                ttlMs: 5 * 60_000,
+                forceRefresh: isManualSync,
+              }
+        );
+
+    const unsubDisputes = subscribeCollection(
+      'disputes',
+      INITIAL_DISPUTES,
+      setDisputes,
+      isEmployeeScoped
+        ? {
+            constraints: [where('employeeId', '==', currentUser.employeeId)],
+            idbKey: `disputes_emp_${currentUser.employeeId}`,
+            skipSeedOnEmpty: true,
+            mode: 'realtime',
+          }
+        : { mode: 'realtime' }
     );
-    const unsubDisputes = subscribeCollection('disputes', INITIAL_DISPUTES, setDisputes);
-    const unsubCtoReq = subscribeCollection('ctoRequests', INITIAL_CTO_REQUESTS, setCtoRequests);
-    const unsubCtoAdj = subscribeCollection('ctoAdjustments', INITIAL_CTO_ADJUSTMENTS, setCtoAdjustments);
-    const unsubWarehouseCats = subscribeCollection<WarehouseCategory>('warehouseCategories', [], setWarehouseCategories);
-    const unsubWarehouseItems = subscribeCollection<WarehouseInventoryItem>('warehouseItems', [], setWarehouseItems);
+
+    const unsubCtoReq = isStaffOnly
+      ? () => {}
+      : subscribeCollection(
+          'ctoRequests',
+          INITIAL_CTO_REQUESTS,
+          setCtoRequests,
+          isShiftMgr
+            ? {
+                constraints: [where('employeeId', '==', currentUser.employeeId)],
+                idbKey: `ctoReq_emp_${currentUser.employeeId}`,
+                skipSeedOnEmpty: true,
+                mode: 'realtime',
+              }
+            : { mode: 'realtime' }
+        );
+
+    const unsubCtoAdj = isStaffOnly
+      ? () => {}
+      : subscribeCollection(
+          'ctoAdjustments',
+          INITIAL_CTO_ADJUSTMENTS,
+          setCtoAdjustments,
+          isShiftMgr
+            ? {
+                constraints: [where('employeeId', '==', currentUser.employeeId)],
+                idbKey: `ctoAdj_emp_${currentUser.employeeId}`,
+                skipSeedOnEmpty: true,
+                mode: 'ttl',
+                ttlMs: 10 * 60_000,
+                forceRefresh: isManualSync,
+              }
+            : {
+                mode: 'ttl',
+                ttlMs: 10 * 60_000,
+                forceRefresh: isManualSync,
+              }
+        );
+
+    const unsubWarehouseCats = subscribeCollection<WarehouseCategory>(
+      'warehouseCategories',
+      [],
+      setWarehouseCategories,
+      {
+        cacheOnly: !isAdmin && !isWarehouseTab,
+        mode: 'ttl',
+        ttlMs: 30 * 60_000,
+        forceRefresh: isManualSync,
+      }
+    );
+
+    const unsubWarehouseItems = subscribeCollection<WarehouseInventoryItem>(
+      'warehouseItems',
+      [],
+      setWarehouseItems,
+      {
+        cacheOnly: !isAdmin && !isWarehouseTab,
+        mode: 'delta',
+        deltaField: 'updatedAt',
+        minSyncIntervalMs: 3 * 60_000,
+        fullSyncIntervalMs: 24 * 3600_000,
+        forceRefresh: isManualSync,
+      }
+    );
+
     const unsubStockMovements = subscribeCollection<StockMovementEntry>(
       'stockMovements',
       [],
       setStockMovements,
-      isRecentWindow
-        ? { constraints: [where('date', '>=', cutoff90Days)], idbKey: 'stockMovements_recent_90d', skipSeedOnEmpty: true }
-        : undefined
+      cutoffISO
+        ? {
+            cacheOnly: !isAdmin && !isWarehouseTab,
+            mode: 'delta',
+            deltaField: 'timestamp',
+            deltaFieldMinValue: cutoffISO,
+            idbKey: `stockMovements_${historyScope}`,
+            skipSeedOnEmpty: true,
+            minSyncIntervalMs: 3 * 60_000,
+            forceRefresh: isManualSync,
+          }
+        : {
+            cacheOnly: !isAdmin && !isWarehouseTab,
+            mode: 'delta',
+            deltaField: 'timestamp',
+            idbKey: 'stockMovements_all',
+            minSyncIntervalMs: 3 * 60_000,
+            forceRefresh: isManualSync,
+          }
     );
-    const unsubStockTransfers = subscribeCollection<StockTransferRequisition>('stockTransfers', [], setStockTransfers);
-    const unsubStoreTickets = subscribeCollection<StoreTicket>('storeTickets', [], setStoreTickets);
-    const unsubEmailSettings = subscribeCollection<AdminEmailNotificationConfig>(
-      'adminNotificationSettings',
-      [{ ...DEFAULT_ADMIN_EMAIL_CONFIG, updatedAt: new Date().toISOString() }],
-      setAdminEmailSettingsList
-    );
-    const unsubEmailedAlerts = subscribeCollection<EmailedAdminAlertRecord>(
-      'emailedAlerts',
+
+    const unsubStockTransfers = subscribeCollection<StockTransferRequisition>(
+      'stockTransfers',
       [],
-      setEmailedAlerts,
-      isRecentWindow
-        ? { constraints: [where('sentAt', '>=', cutoff30DaysIso)], idbKey: 'emailedAlerts_recent_30d', skipSeedOnEmpty: true }
-        : undefined
+      setStockTransfers,
+      isAdmin || isWarehouseTab ? { mode: 'realtime' } : { cacheOnly: true }
     );
+
+    const unsubStoreTickets = subscribeCollection<StoreTicket>(
+      'storeTickets',
+      [],
+      setStoreTickets,
+      isAdmin || isTicketsTab ? { mode: 'realtime' } : { cacheOnly: true }
+    );
+
+    const shouldMonitorAlerts = isAdmin || emailDeliveryStatus.configured;
+
+    const unsubEmailSettings = shouldMonitorAlerts
+      ? subscribeCollection<AdminEmailNotificationConfig>(
+          'adminNotificationSettings',
+          [{ ...DEFAULT_ADMIN_EMAIL_CONFIG, updatedAt: new Date().toISOString() }],
+          setAdminEmailSettingsList,
+          {
+            mode: 'ttl',
+            ttlMs: 15 * 60_000,
+            forceRefresh: isManualSync,
+          }
+        )
+      : () => {};
+
+    const unsubEmailedAlerts = shouldMonitorAlerts
+      ? subscribeCollection<EmailedAdminAlertRecord>(
+          'emailedAlerts',
+          [],
+          setEmailedAlerts,
+          {
+            mode: 'delta',
+            deltaField: 'sentAt',
+            deltaFieldMinValue: getDateCutoffISO(30),
+            idbKey: 'emailedAlerts_recent_30d',
+            skipSeedOnEmpty: true,
+            minSyncIntervalMs: 5 * 60_000,
+            forceRefresh: isManualSync,
+          }
+        )
+      : () => {};
 
     const unsubPunches = needsPunches
       ? subscribeCollection(
           'punches',
           INITIAL_PUNCHES,
           setPunches,
-          isRecentWindow
-            ? { constraints: [where('timestamp', '>=', cutoff90Days)], idbKey: 'punches_recent_90d', skipSeedOnEmpty: true }
-            : undefined
+          cutoffISO
+            ? {
+                mode: 'delta',
+                deltaField: 'timestamp',
+                deltaFieldMinValue: cutoffISO,
+                idbKey: `punches_${historyScope}`,
+                skipSeedOnEmpty: true,
+                minSyncIntervalMs: 5 * 60_000,
+                forceRefresh: isManualSync,
+              }
+            : {
+                mode: 'delta',
+                deltaField: 'timestamp',
+                idbKey: 'punches_all',
+                minSyncIntervalMs: 5 * 60_000,
+                forceRefresh: isManualSync,
+              }
         )
       : () => {};
 
@@ -254,14 +452,34 @@ export default function App() {
           'activityLogs',
           INITIAL_ACTIVITY_LOGS,
           setActivityLogs,
-          isRecentWindow
-            ? { constraints: [where('timestamp', '>=', cutoff60DaysIso)], idbKey: 'activityLogs_recent_60d', skipSeedOnEmpty: true }
-            : undefined
+          cutoffISO
+            ? {
+                mode: 'delta',
+                deltaField: 'timestamp',
+                deltaFieldMinValue: cutoffISO,
+                idbKey: `activityLogs_${historyScope}`,
+                skipSeedOnEmpty: true,
+                minSyncIntervalMs: 3 * 60_000,
+                forceRefresh: isManualSync,
+              }
+            : {
+                mode: 'delta',
+                deltaField: 'timestamp',
+                idbKey: 'activityLogs_all',
+                minSyncIntervalMs: 3 * 60_000,
+                forceRefresh: isManualSync,
+              }
         )
       : () => {};
 
     // One-time default warehouse catalog & categories seed to Firestore (Admin session only)
-    if (isAdmin) {
+    let isSeedFlaggedLocally = false;
+    try {
+      isSeedFlaggedLocally = localStorage.getItem('fbc_warehouse_catalog_seeded_v1') === 'true';
+    } catch {
+      // Ignore storage access error
+    }
+    if (isAdmin && !isSeedFlaggedLocally) {
       (async () => {
         try {
           const alreadySeeded = await isWarehouseCatalogSeeded();
@@ -293,7 +511,15 @@ export default function App() {
       unsubEmailSettings();
       unsubEmailedAlerts();
     };
-  }, [currentUser?.id, currentUser?.role, historyScope]);
+  }, [
+    currentUser?.id,
+    currentUser?.role,
+    currentUser?.employeeId,
+    historyScope,
+    activeTab,
+    syncNonce,
+    emailDeliveryStatus.configured,
+  ]);
 
   // System Activity Logger Helper
   const logActivity = (
@@ -388,16 +614,7 @@ export default function App() {
   const [currentSyncLog, setCurrentSyncLog] = useState<SyncLog | null>(null);
   const [showSyncModal, setShowSyncModal] = useState<boolean>(false);
 
-  const getDefaultTabForRole = (role?: UserRole): string => {
-    if (role === 'ADMIN') return 'overview';
-    if (role === 'BRANCH_MANAGER' || role === 'PAYROLL') return 'dtr-logs';
-    return 'my-punches';
-  };
-
-  // Navigation Tab State
-  const [activeTab, setActiveTab] = useState<string>(() =>
-    getDefaultTabForRole(currentUser?.role)
-  );
+  // (Navigation tab state initialized above with currentUser)
 
   // Super Admin Alert Notification State (read/dismissed persisted per admin user)
   const [readAlertIds, setReadAlertIds] = useState<Set<string>>(() =>
@@ -742,6 +959,12 @@ export default function App() {
   // Logout handler
   const handleLogout = () => {
     setCurrentUser(null);
+    setSummaries([]);
+    setPunches([]);
+    setDisputes([]);
+    setCtoRequests([]);
+    setCtoAdjustments([]);
+    setActivityLogs([]);
   };
 
   // Handle uploaded biometric file processing
@@ -3657,7 +3880,13 @@ export default function App() {
 
   // If not logged in, render locked Access Control Login Screen
   if (!currentUser) {
-    return <LoginScreen users={users} onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <LoginScreen
+        users={users}
+        onLoginSuccess={handleLoginSuccess}
+        onRefreshUsers={handleRefreshUsers}
+      />
+    );
   }
 
   const pendingDisputesCount = disputes.filter((d) => d.status === 'PENDING').length;
@@ -3784,33 +4013,57 @@ export default function App() {
               </div>
             )}
 
-            {(currentUser.role === 'ADMIN' ||
+            <div className="mb-4 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs text-zinc-700 flex flex-wrap items-center justify-between gap-2 print:hidden no-print">
+              {currentUser.role === 'ADMIN' ||
               currentUser.role === 'PAYROLL' ||
               currentUser.role === 'BRANCH_MANAGER' ||
-              activeTab === 'warehouse-inventory') && (
-              <div className="mb-4 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs text-zinc-700 flex flex-wrap items-center justify-between gap-2 print:hidden no-print">
-                <span>
-                  {historyScope === 'RECENT' ? (
-                    <>
-                      Date Window: <strong className="text-zinc-950">Last 90 Days</strong> (Attendance, Stock Movements &amp; Logs)
-                    </>
-                  ) : (
-                    <>
-                      Date Window: <strong className="text-zinc-950">All-Time Archive</strong>
-                    </>
-                  )}
+              activeTab === 'warehouse-inventory' ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                    Date Window:
+                  </span>
+                  <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-0.5">
+                    {(
+                      [
+                        { id: '30D', label: '30 Days' },
+                        { id: '90D', label: '90 Days' },
+                        { id: 'ALL', label: 'All-Time' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setHistoryScope(opt.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                          historyScope === opt.id
+                            ? 'bg-zinc-950 text-amber-400 shadow-xs'
+                            : 'text-zinc-600 hover:text-zinc-950'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <span className="text-[11px] font-medium text-zinc-500">
+                  Local-first sync active — attendance records cached automatically to save cloud quota
                 </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setHistoryScope((prev) => (prev === 'RECENT' ? 'ALL' : 'RECENT'))
-                  }
-                  className="px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-amber-400 text-[11px] font-black uppercase tracking-wider cursor-pointer transition-colors"
-                >
-                  {historyScope === 'RECENT' ? 'Load All-Time Archive' : 'Use 90-Day Window'}
-                </button>
-              </div>
-            )}
+              )}
+
+              <button
+                type="button"
+                onClick={handleRefreshCloud}
+                disabled={isRefreshingCloud}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 text-amber-400 text-[11px] font-black uppercase tracking-wider cursor-pointer transition-colors"
+                title="Fetch latest updates directly from Firestore"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isRefreshingCloud ? 'animate-spin' : ''}`}
+                />
+                {isRefreshingCloud ? 'Syncing...' : 'Refresh Cloud'}
+              </button>
+            </div>
 
             {/* Prominent User Role Banner - Shown strictly on Main Dashboard tab */}
             {roleInfo && isMainDashboardTab && (
@@ -4004,7 +4257,11 @@ export default function App() {
           </main>
         </div>
       ) : (
-        <LoginScreen users={users} onLoginSuccess={handleLoginSuccess} />
+        <LoginScreen
+          users={users}
+          onLoginSuccess={handleLoginSuccess}
+          onRefreshUsers={handleRefreshUsers}
+        />
       )}
 
       {/* Footer */}

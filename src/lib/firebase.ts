@@ -10,6 +10,8 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
+  getDocsFromServer,
   setDoc,
   deleteDoc,
   writeBatch,
@@ -27,6 +29,9 @@ export const auth = getAuth(app);
 
 function createFirestoreInstance(): Firestore {
   const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
+  const isBrowser = typeof window !== 'undefined';
+  const transportSettings = isBrowser ? { experimentalForceLongPolling: true } : {};
+
   try {
     return initializeFirestore(
       app,
@@ -34,21 +39,45 @@ function createFirestoreInstance(): Firestore {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
+        ignoreUndefinedProperties: true,
+        ...transportSettings,
       },
       databaseId
     );
   } catch {
-    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          ignoreUndefinedProperties: true,
+          ...transportSettings,
+        },
+        databaseId
+      );
+    } catch {
+      return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+    }
   }
 }
 
 export const db = createFirestoreInstance();
 
-async function testConnection() {
+async function testConnection(attempt = 0) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => void testConnection(0), { once: true });
+    }
+    return;
+  }
+
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
+      if (attempt < 1) {
+        setTimeout(() => void testConnection(attempt + 1), 1500);
+        return;
+      }
       console.error('Please check your Firebase configuration.');
     }
   }
@@ -64,6 +93,8 @@ export {
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
+  getDocsFromServer,
   setDoc,
   deleteDoc,
   writeBatch,

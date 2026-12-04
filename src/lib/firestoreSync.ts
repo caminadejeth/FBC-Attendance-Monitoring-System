@@ -4,13 +4,22 @@ import {
   onSnapshot,
   doc,
   getDoc,
+  getDocs,
+  getDocsFromServer,
   setDoc,
   deleteDoc,
   writeBatch,
   query,
+  where,
   type QueryConstraint,
 } from './firebase';
-import { idbGetCollection, idbSetCollection } from './indexedDbCache';
+import {
+  idbGetCollection,
+  idbGetCollectionRecord,
+  idbRemoveItem,
+  idbSetCollection,
+  idbUpsertItems,
+} from './indexedDbCache';
 import {
   OperationType,
   handleFirestoreError,
@@ -23,6 +32,34 @@ export interface SubscribeCollectionOptions {
   constraints?: QueryConstraint[];
   skipSeedOnEmpty?: boolean;
   idbKey?: string;
+  mode?: 'realtime' | 'ttl' | 'delta';
+  ttlMs?: number;
+  deltaField?: string;
+  deltaFieldMinValue?: string;
+  minSyncIntervalMs?: number;
+  fullSyncIntervalMs?: number;
+  forceRefresh?: boolean;
+  cacheOnly?: boolean;
+}
+
+const registeredCacheKeysByCollection = new Map<string, Set<string>>();
+
+function registerCollectionCacheKey(collectionName: string, cacheKey: string) {
+  let set = registeredCacheKeysByCollection.get(collectionName);
+  if (!set) {
+    set = new Set<string>();
+    registeredCacheKeysByCollection.set(collectionName, set);
+  }
+  set.add(cacheKey);
+}
+
+function getRegisteredCacheKeys(collectionName: string): string[] {
+  const keys = new Set<string>([collectionName]);
+  const registered = registeredCacheKeysByCollection.get(collectionName);
+  if (registered) {
+    registered.forEach((k) => keys.add(k));
+  }
+  return Array.from(keys);
 }
 
 export function getDateCutoffYYYYMMDD(daysAgo: number): string {
@@ -117,14 +154,13 @@ function sanitizeItemsForCache<T>(collectionName: string, items: T[]): unknown[]
 
 export function safeCacheCollectionItems<T>(collectionName: string, items: T[]): void {
   const storageKey = getStorageKey(collectionName);
-  // Always persist the full unstripped dataset to IndexedDB (hundreds of MB capacity).
-  void idbSetCollection(collectionName, items);
+  // Always persist the full unstripped dataset to IndexedDB (preserving existing sync metadata).
+  void idbSetCollection(collectionName, items, { preserveTimestamps: true });
 
   try {
     const payload = sanitizeItemsForCache(collectionName, items);
     const serialized = JSON.stringify(payload);
     if (serialized.length > MAX_COLLECTION_CACHE_CHARS) {
-      // Too large for localStorage quota; clear any stale oversized cache entry silently.
       try {
         localStorage.removeItem(storageKey);
       } catch {
@@ -354,6 +390,82 @@ export function unmarkDeletedIds(colName: string, ids: string[]) {
   }
 }
 
+function loadLocalStorageFallback<T extends { id: string }>(
+  collectionName: string,
+  storageKey: string,
+  deletedSet: Set<string>
+): T[] | null {
+  try {
+    const cached = localStorage.getItem(storageKey);
+    if (!cached) return null;
+    const parsed = JSON.parse(cached);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const filtered = parsed.filter((item) => !deletedSet.has(item.id));
+      return sortItemsByCollection(collectionName, filtered);
+    }
+  } catch (e) {
+    console.error(`Failed loading fallback cache for ${storageKey}`, e);
+  }
+  return null;
+}
+
+export async function refreshCollectionOnce<T extends { id: string }>(
+  collectionName: string,
+  options?: Pick<SubscribeCollectionOptions, 'constraints' | 'idbKey'>
+): Promise<T[]> {
+  const colRef = collection(db, collectionName);
+  const hasQueryConstraints = Boolean(options?.constraints && options.constraints.length > 0);
+  const idbCacheKey = options?.idbKey || collectionName;
+  registerCollectionCacheKey(collectionName, idbCacheKey);
+  const targetRef = hasQueryConstraints ? query(colRef, ...options!.constraints!) : colRef;
+  const deletedSet = getDeletedIds(collectionName);
+
+  try {
+    let snap;
+    try {
+      snap = await getDocsFromServer(targetRef);
+    } catch {
+      snap = await getDocs(targetRef);
+    }
+    notifyFirestoreQuotaStatus(false);
+
+    const items: T[] = snap.docs
+      .map((docSnap) => ({ ...(docSnap.data() as Record<string, any>), id: docSnap.id } as T))
+      .filter((item) => !deletedSet.has(item.id));
+    const sorted = sortItemsByCollection(collectionName, items);
+
+    if (hasQueryConstraints) {
+      await idbSetCollection(idbCacheKey, sorted, {
+        lastFullSyncAt: new Date().toISOString(),
+      });
+    } else {
+      await idbSetCollection(idbCacheKey, sorted, {
+        lastFullSyncAt: new Date().toISOString(),
+      });
+      safeCacheCollectionItems(collectionName, sorted);
+    }
+    return sorted;
+  } catch (error) {
+    logFirestoreError(error, OperationType.GET, collectionName);
+    if (isQuotaExceededError(error)) {
+      notifyFirestoreQuotaStatus(true);
+    }
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.GET, collectionName);
+    }
+    const idbCached =
+      (await idbGetCollection<T>(idbCacheKey)) ||
+      (idbCacheKey !== collectionName ? await idbGetCollection<T>(collectionName) : null);
+    if (idbCached) {
+      return sortItemsByCollection(
+        collectionName,
+        idbCached.filter((item) => !deletedSet.has(item.id))
+      );
+    }
+    return [];
+  }
+}
+
 export function subscribeCollection<T extends { id: string }>(
   collectionName: string,
   initialData: T[],
@@ -361,17 +473,263 @@ export function subscribeCollection<T extends { id: string }>(
   options?: SubscribeCollectionOptions
 ) {
   const colRef = collection(db, collectionName);
-  const hasQueryConstraints = Boolean(options?.constraints && options.constraints.length > 0);
+  const baseConstraints = options?.constraints || [];
+  const hasQueryConstraints = baseConstraints.length > 0 || Boolean(options?.deltaFieldMinValue);
   const skipSeedOnEmpty = options?.skipSeedOnEmpty ?? hasQueryConstraints;
   const idbCacheKey = options?.idbKey || collectionName;
-  const targetRef = hasQueryConstraints ? query(colRef, ...options!.constraints!) : colRef;
+  registerCollectionCacheKey(collectionName, idbCacheKey);
 
   const storageKey = getStorageKey(collectionName);
   const seededKey = `fbc_seeded_${collectionName}`;
+  const mode = options?.mode || 'realtime';
 
   let cancelled = false;
   let receivedLiveCloudSnapshot = false;
   let hydratedFromIdb = false;
+
+  // Non-realtime quota-saving modes ('ttl', 'delta', or cacheOnly)
+  if (options?.cacheOnly || mode === 'ttl' || mode === 'delta') {
+    (async () => {
+      const deletedSet = getDeletedIds(collectionName);
+      const record = await idbGetCollectionRecord<T>(idbCacheKey);
+      if (cancelled) return;
+
+      let cachedItems: T[] = [];
+      if (record && record.items.length > 0) {
+        cachedItems = sortItemsByCollection(
+          collectionName,
+          record.items.filter((item) => !deletedSet.has(item.id))
+        );
+        if (cachedItems.length > 0) {
+          hydratedFromIdb = true;
+          onUpdate(cachedItems);
+        }
+      } else if (!hasQueryConstraints) {
+        const lsItems = loadLocalStorageFallback<T>(collectionName, storageKey, deletedSet);
+        if (lsItems && lsItems.length > 0) {
+          cachedItems = lsItems;
+          hydratedFromIdb = true;
+          onUpdate(lsItems);
+        }
+      }
+
+      if (options?.cacheOnly) {
+        return;
+      }
+
+      const nowMs = Date.now();
+      const lastSyncMs = record?.updatedAt ? new Date(record.updatedAt).getTime() : 0;
+      const hasValidCache = Boolean(record && lastSyncMs > 0);
+
+      if (mode === 'ttl' && !options?.forceRefresh && hasValidCache) {
+        const ttlMs = options?.ttlMs ?? 5 * 60_000;
+        if (nowMs - lastSyncMs < ttlMs) {
+          return;
+        }
+      }
+
+      if (mode === 'delta' && !options?.forceRefresh && hasValidCache) {
+        const minIntervalMs = options?.minSyncIntervalMs ?? 3 * 60_000;
+        if (nowMs - lastSyncMs < minIntervalMs) {
+          return;
+        }
+      }
+
+      try {
+        const deltaField = options?.deltaField;
+        const minBound = options?.deltaFieldMinValue;
+        const lastFullMs = record?.lastFullSyncAt
+          ? new Date(record.lastFullSyncAt).getTime()
+          : 0;
+        const fullSyncIntervalMs = options?.fullSyncIntervalMs ?? 24 * 3600_000;
+
+        let maxCursor = '';
+        if (mode === 'delta' && deltaField && record && record.items.length > 0) {
+          for (const item of record.items as Array<Record<string, any>>) {
+            const val = item?.[deltaField];
+            if (typeof val === 'string' && val > maxCursor) {
+              maxCursor = val;
+            }
+          }
+          if (minBound && minBound > maxCursor) {
+            maxCursor = minBound;
+          }
+        }
+
+        const canUseDelta =
+          mode === 'delta' &&
+          Boolean(deltaField) &&
+          Boolean(maxCursor) &&
+          !options?.forceRefresh &&
+          hasValidCache &&
+          lastFullMs > 0 &&
+          nowMs - lastFullMs < fullSyncIntervalMs;
+
+        if (canUseDelta && deltaField) {
+          const deltaQuery = query(
+            colRef,
+            ...baseConstraints,
+            where(deltaField, '>', maxCursor)
+          );
+          const deltaSnap = await getDocs(deltaQuery);
+          if (cancelled) return;
+          if (!deltaSnap.metadata.fromCache) {
+            notifyFirestoreQuotaStatus(false);
+          }
+
+          const mergedMap = new Map<string, T>();
+          for (const existingItem of cachedItems) {
+            if (minBound) {
+              const itemVal = String((existingItem as any)?.[deltaField] || '');
+              if (itemVal && itemVal < minBound) continue;
+            }
+            mergedMap.set(existingItem.id, existingItem);
+          }
+          deltaSnap.docs.forEach((docSnap) => {
+            if (!deletedSet.has(docSnap.id)) {
+              mergedMap.set(docSnap.id, {
+                ...(docSnap.data() as Record<string, any>),
+                id: docSnap.id,
+              } as T);
+            }
+          });
+
+          const mergedSorted = sortItemsByCollection(
+            collectionName,
+            Array.from(mergedMap.values())
+          );
+          await idbSetCollection(idbCacheKey, mergedSorted, {
+            lastFullSyncAt: record?.lastFullSyncAt,
+          });
+          if (!hasQueryConstraints) {
+            safeCacheCollectionItems(collectionName, mergedSorted);
+          }
+          if (!deltaSnap.empty || mergedSorted.length !== cachedItems.length) {
+            onUpdate(mergedSorted);
+          }
+          return;
+        }
+
+        // Full window fetch (initial load, TTL expiry, 24h reconcile, or manual forceRefresh)
+        const fullConstraints = [...baseConstraints];
+        if (deltaField && minBound) {
+          fullConstraints.push(where(deltaField, '>=', minBound));
+        }
+        const fullTarget =
+          fullConstraints.length > 0 ? query(colRef, ...fullConstraints) : colRef;
+
+        let snapshot;
+        if (options?.forceRefresh) {
+          try {
+            snapshot = await getDocsFromServer(fullTarget);
+          } catch {
+            snapshot = await getDocs(fullTarget);
+          }
+        } else {
+          snapshot = await getDocs(fullTarget);
+        }
+        if (cancelled) return;
+
+        if (!snapshot.metadata.fromCache) {
+          notifyFirestoreQuotaStatus(false);
+        }
+
+        if (snapshot.empty) {
+          if (skipSeedOnEmpty) {
+            if (snapshot.metadata.fromCache && hydratedFromIdb) {
+              return;
+            }
+            await idbSetCollection(idbCacheKey, [], {
+              lastFullSyncAt: new Date().toISOString(),
+            });
+            onUpdate([]);
+            return;
+          }
+
+          let isSeededLocally: string | null = null;
+          try {
+            isSeededLocally = localStorage.getItem(seededKey);
+          } catch {
+            // Ignore
+          }
+          const isSeededInCloud = await isCloudInitialized();
+          if (cancelled) return;
+
+          if (isSeededLocally || isSeededInCloud) {
+            if (snapshot.metadata.fromCache && hydratedFromIdb) {
+              return;
+            }
+            await idbSetCollection(idbCacheKey, [], {
+              lastFullSyncAt: new Date().toISOString(),
+            });
+            if (!hasQueryConstraints) safeCacheCollectionItems(collectionName, []);
+            onUpdate([]);
+            return;
+          }
+
+          if (cachedItems.length > 0) {
+            safeLocalStorageSet(seededKey, 'true', { essential: true });
+            await markCloudInitialized();
+            await saveDocuments(collectionName, cachedItems);
+            return;
+          }
+
+          const validInitial = initialData.filter((item) => !deletedSet.has(item.id));
+          const sortedInitial = sortItemsByCollection(collectionName, validInitial);
+          safeLocalStorageSet(seededKey, 'true', { essential: true });
+          await markCloudInitialized();
+          if (sortedInitial.length > 0) {
+            await saveDocuments(collectionName, sortedInitial);
+          }
+          await idbSetCollection(idbCacheKey, sortedInitial, {
+            lastFullSyncAt: new Date().toISOString(),
+          });
+          if (!hasQueryConstraints) safeCacheCollectionItems(collectionName, sortedInitial);
+          onUpdate(sortedInitial);
+          return;
+        }
+
+        const items: T[] = snapshot.docs
+          .map((docSnap) => ({ ...(docSnap.data() as Record<string, any>), id: docSnap.id } as T))
+          .filter((item) => !deletedSet.has(item.id));
+        const sortedItems = sortItemsByCollection(collectionName, items);
+
+        if (!hasQueryConstraints) {
+          safeLocalStorageSet(seededKey, 'true', { essential: true });
+          safeCacheCollectionItems(collectionName, sortedItems);
+        }
+        await idbSetCollection(idbCacheKey, sortedItems, {
+          lastFullSyncAt: new Date().toISOString(),
+        });
+        onUpdate(sortedItems);
+      } catch (error: unknown) {
+        if (cancelled) return;
+        logFirestoreError(error, OperationType.GET, collectionName);
+        if (isQuotaExceededError(error)) {
+          notifyFirestoreQuotaStatus(true);
+        }
+
+        if (!hydratedFromIdb) {
+          const validInitial = initialData.filter((item) => !deletedSet.has(item.id));
+          if (validInitial.length > 0) {
+            onUpdate(sortItemsByCollection(collectionName, validInitial));
+          }
+        }
+
+        if (isPermissionDeniedError(error)) {
+          handleFirestoreError(error, OperationType.GET, collectionName);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  // Real-time onSnapshot mode (reserved for small interactive queues)
+  const targetRef =
+    baseConstraints.length > 0 ? query(colRef, ...baseConstraints) : colRef;
 
   // Immediately hydrate from persistent IndexedDB cache while waiting for Firestore
   void idbGetCollection<T>(idbCacheKey).then((cachedItems) => {
@@ -397,7 +755,9 @@ export function subscribeCollection<T extends { id: string }>(
             return;
           }
           receivedLiveCloudSnapshot = true;
-          void idbSetCollection(idbCacheKey, []);
+          void idbSetCollection(idbCacheKey, [], {
+            lastFullSyncAt: new Date().toISOString(),
+          });
           onUpdate([]);
           return;
         }
@@ -411,7 +771,6 @@ export function subscribeCollection<T extends { id: string }>(
         const isSeededInCloud = await isCloudInitialized();
 
         if (isSeededLocally || isSeededInCloud) {
-          // If Firestore returned empty only from cache during offline/quota state, preserve IDB data
           if (snapshot.metadata.fromCache && hydratedFromIdb) {
             return;
           }
@@ -421,7 +780,6 @@ export function subscribeCollection<T extends { id: string }>(
           return;
         }
 
-        // If not seeded yet anywhere, check IndexedDB or localStorage cached data
         const idbCached = await idbGetCollection<T>(collectionName);
         if (idbCached && idbCached.length > 0) {
           const filtered = idbCached.filter((item) => !deletedSet.has(item.id));
@@ -434,31 +792,16 @@ export function subscribeCollection<T extends { id: string }>(
           return;
         }
 
-        let cached: string | null = null;
-        try {
-          cached = localStorage.getItem(storageKey);
-        } catch {
-          // Ignore
-        }
-        if (cached) {
-          try {
-            const parsed = JSON.parse(cached);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              const filtered = parsed.filter((item) => !deletedSet.has(item.id));
-              const sorted = sortItemsByCollection(collectionName, filtered);
-              receivedLiveCloudSnapshot = true;
-              safeLocalStorageSet(seededKey, 'true', { essential: true });
-              await markCloudInitialized();
-              onUpdate(sorted);
-              await saveDocuments(collectionName, sorted);
-              return;
-            }
-          } catch (e) {
-            console.error(`Failed parsing cache for ${storageKey}`, e);
-          }
+        const lsFallback = loadLocalStorageFallback<T>(collectionName, storageKey, deletedSet);
+        if (lsFallback && lsFallback.length > 0) {
+          receivedLiveCloudSnapshot = true;
+          safeLocalStorageSet(seededKey, 'true', { essential: true });
+          await markCloudInitialized();
+          onUpdate(lsFallback);
+          await saveDocuments(collectionName, lsFallback);
+          return;
         }
 
-        // If no cache and initial default data exists, seed once
         const validInitial = initialData.filter((item) => !deletedSet.has(item.id));
         const sortedInitial = sortItemsByCollection(collectionName, validInitial);
         receivedLiveCloudSnapshot = true;
@@ -490,7 +833,9 @@ export function subscribeCollection<T extends { id: string }>(
         const sortedItems = sortItemsByCollection(collectionName, items);
 
         if (hasQueryConstraints) {
-          void idbSetCollection(idbCacheKey, sortedItems);
+          void idbSetCollection(idbCacheKey, sortedItems, {
+            lastFullSyncAt: new Date().toISOString(),
+          });
         } else {
           safeCacheCollectionItems(collectionName, sortedItems);
         }
@@ -504,7 +849,6 @@ export function subscribeCollection<T extends { id: string }>(
       }
 
       const deletedSet = getDeletedIds(collectionName);
-      // 1. Prefer persistent IndexedDB backup so large/image-rich collections stay intact
       const idbCached =
         (await idbGetCollection<T>(idbCacheKey)) ||
         (idbCacheKey !== collectionName ? await idbGetCollection<T>(collectionName) : null);
@@ -517,31 +861,15 @@ export function subscribeCollection<T extends { id: string }>(
         return;
       }
 
-      // 2. Fallback to localStorage if present
-      let cached: string | null = null;
-      try {
-        cached = localStorage.getItem(storageKey);
-      } catch {
-        // Ignore
-      }
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const filtered = parsed.filter((item) => !deletedSet.has(item.id));
-            const sorted = sortItemsByCollection(collectionName, filtered);
-            onUpdate(sorted);
-            if (isPermissionDeniedError(error)) {
-              handleFirestoreError(error, OperationType.GET, collectionName);
-            }
-            return;
-          }
-        } catch (e) {
-          console.error(`Failed loading fallback cache for ${storageKey}`, e);
+      const lsFallback = loadLocalStorageFallback<T>(collectionName, storageKey, deletedSet);
+      if (lsFallback && lsFallback.length > 0) {
+        onUpdate(lsFallback);
+        if (isPermissionDeniedError(error)) {
+          handleFirestoreError(error, OperationType.GET, collectionName);
         }
+        return;
       }
 
-      // 3. Only use initialData if nothing was already hydrated
       if (!hydratedFromIdb) {
         const validInitial = initialData.filter((item) => !deletedSet.has(item.id));
         const sortedInitial = sortItemsByCollection(collectionName, validInitial);
@@ -589,8 +917,12 @@ export async function saveDocument<T extends { id: string }>(
     return false;
   }
   unmarkDeletedId(collectionName, item.id);
+  const cleanedItem = cleanUndefined(item);
+  // Keep local IndexedDB cache immediately synchronized on writes
+  for (const key of getRegisteredCacheKeys(collectionName)) {
+    void idbUpsertItems(key, [cleanedItem]);
+  }
   try {
-    const cleanedItem = cleanUndefined(item);
     const docRef = doc(db, collectionName, item.id);
     if (options?.replace) {
       await setDoc(docRef, cleanedItem);
@@ -619,15 +951,19 @@ export async function saveDocuments<T extends { id: string }>(
 
   const ids = validItems.map((i) => i.id);
   unmarkDeletedIds(collectionName, ids);
+  const cleanedItems = validItems.map((item) => cleanUndefined(item));
+  // Keep local IndexedDB cache immediately synchronized on batch writes
+  for (const key of getRegisteredCacheKeys(collectionName)) {
+    void idbUpsertItems(key, cleanedItems);
+  }
 
   const BATCH_SIZE = 400; // Firestore limit is 500
-  for (let i = 0; i < validItems.length; i += BATCH_SIZE) {
-    const chunk = validItems.slice(i, i + BATCH_SIZE);
+  for (let i = 0; i < cleanedItems.length; i += BATCH_SIZE) {
+    const chunk = cleanedItems.slice(i, i + BATCH_SIZE);
     try {
       const batch = writeBatch(db);
-      for (const item of chunk) {
-        const cleanedItem = cleanUndefined(item);
-        const ref = doc(db, collectionName, item.id);
+      for (const cleanedItem of chunk) {
+        const ref = doc(db, collectionName, cleanedItem.id);
         batch.set(ref, cleanedItem, { merge: true });
       }
       await batch.commit();
@@ -650,6 +986,9 @@ export async function saveDocuments<T extends { id: string }>(
 export async function removeDocument(collectionName: string, id: string) {
   if (!id) return;
   recordDeletedId(collectionName, id);
+  for (const key of getRegisteredCacheKeys(collectionName)) {
+    void idbRemoveItem(key, id);
+  }
   const storageKey = getStorageKey(collectionName);
   try {
     const cached = localStorage.getItem(storageKey);
@@ -676,4 +1015,3 @@ export async function removeDocument(collectionName: string, id: string) {
     }
   }
 }
-

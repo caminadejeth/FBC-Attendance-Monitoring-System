@@ -12,17 +12,24 @@ import { showErrorAlert } from '../utils/sweetAlerts';
 interface LoginScreenProps {
   users: User[];
   onLoginSuccess: (user: User) => void;
+  onRefreshUsers?: () => Promise<User[]>;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLoginSuccess }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({
+  users,
+  onLoginSuccess,
+  onRefreshUsers,
+}) => {
   // Single Unified Login Form Inputs
   const [userIdInput, setUserIdInput] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [isChecking, setIsChecking] = useState(false);
 
   // Handle User ID + PIN Submission
-  const handleLoginSubmit = (e?: React.FormEvent) => {
+  const handleLoginSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isChecking) return;
     setLoginError('');
 
     const trimmedUserId = userIdInput.trim().toUpperCase();
@@ -38,14 +45,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLoginSuccess 
       return;
     }
 
-    // Match by employeeId OR email AND pin
-    const matchedUser = users.find(
-      (u) =>
-        ((u.employeeId || '').toUpperCase() === trimmedUserId ||
-          (u.email || '').toUpperCase() === trimmedUserId) &&
-        u.pin === trimmedPin &&
-        u.status === 'ACTIVE'
-    );
+    const findMatch = (list: User[]) =>
+      list.find(
+        (u) =>
+          ((u.employeeId || '').toUpperCase() === trimmedUserId ||
+            (u.email || '').toUpperCase() === trimmedUserId) &&
+          u.pin === trimmedPin &&
+          u.status === 'ACTIVE'
+      );
+
+    // Match by employeeId OR email AND pin against cached users first
+    let matchedUser = findMatch(users);
+
+    // Fallback: if newly added employee or recently changed PIN is not in TTL cache, refresh once from Firestore
+    if (!matchedUser && onRefreshUsers) {
+      setIsChecking(true);
+      try {
+        const freshUsers = await onRefreshUsers();
+        matchedUser = findMatch(freshUsers);
+      } finally {
+        setIsChecking(false);
+      }
+    }
 
     if (matchedUser) {
       onLoginSuccess(matchedUser);
@@ -147,9 +168,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ users, onLoginSuccess 
               <button
                 id="btn-login-submit"
                 type="submit"
-                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-black text-xs uppercase tracking-wider border-2 border-zinc-950 shadow-md transition-all cursor-pointer"
+                disabled={isChecking}
+                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-70 text-zinc-950 font-black text-xs uppercase tracking-wider border-2 border-zinc-950 shadow-md transition-all cursor-pointer"
               >
-                Sign In To Portal <ArrowRight className="w-4 h-4" />
+                {isChecking ? (
+                  <>Verifying Account...</>
+                ) : (
+                  <>
+                    Sign In To Portal <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </form>
           </div>
