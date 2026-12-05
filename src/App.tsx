@@ -3600,6 +3600,265 @@ export default function App() {
     }
   };
 
+  const findMatchingInventoryItemForMovement = (
+    entry: StockMovementEntry
+  ): WarehouseInventoryItem | undefined => {
+    const descLower = (entry.description || '').trim().toLowerCase();
+    const batchLower = (entry.batchNo || '').trim().toLowerCase();
+    return (
+      (entry.itemId
+        ? warehouseItems.find(
+            (w) => w.id === entry.itemId && w.branchCode === entry.branchCode
+          )
+        : undefined) ||
+      warehouseItems.find(
+        (w) =>
+          w.branchCode === entry.branchCode &&
+          (w.description || '').trim().toLowerCase() === descLower &&
+          (w.batchNo || '').trim().toLowerCase() === batchLower
+      ) ||
+      warehouseItems.find(
+        (w) =>
+          w.branchCode === entry.branchCode &&
+          (w.description || '').trim().toLowerCase() === descLower
+      )
+    );
+  };
+
+  const handleUpdateBulkInFileItem = async (
+    prevEntry: StockMovementEntry,
+    updatedEntry: StockMovementEntry
+  ) => {
+    if (currentUser?.role !== 'ADMIN') return;
+    const nowIso = new Date().toISOString();
+    const oldQty = Math.max(0, Number(prevEntry.quantity) || 0);
+    const nextAddedQty = Math.max(0, Number(updatedEntry.quantity) || 0);
+    const qtyDiff = nextAddedQty - oldQty;
+    const normalizedEntry: StockMovementEntry = {
+      ...updatedEntry,
+      quantity: nextAddedQty,
+      newQty: Math.max(0, (Number(updatedEntry.previousQty) || 0) + nextAddedQty),
+    };
+
+    const matched =
+      findMatchingInventoryItemForMovement(prevEntry) ||
+      findMatchingInventoryItemForMovement(normalizedEntry);
+    if (matched) {
+      const updatedStockDoc: WarehouseInventoryItem = {
+        ...matched,
+        itemCode: (normalizedEntry.itemCode || '').trim() || matched.itemCode || undefined,
+        description: normalizedEntry.description.trim() || matched.description,
+        category: normalizedEntry.category || matched.category,
+        batchNo: normalizedEntry.batchNo ?? matched.batchNo,
+        expiryDate: normalizedEntry.expiryDate || matched.expiryDate || undefined,
+        uom: normalizedEntry.uom || matched.uom,
+        unitPrice:
+          Number(normalizedEntry.unitPrice) >= 0
+            ? Number(normalizedEntry.unitPrice)
+            : matched.unitPrice,
+        quantity: Math.max(0, (Number(matched.quantity) || 0) + qtyDiff),
+        updatedAt: nowIso,
+        updatedBy: currentUser.name,
+      };
+      await saveDocument('warehouseItems', updatedStockDoc);
+      setWarehouseItems((prev) =>
+        prev.map((w) => (w.id === updatedStockDoc.id ? updatedStockDoc : w))
+      );
+    }
+
+    await saveDocument('stockMovements', normalizedEntry);
+    setStockMovements((prev) =>
+      prev.map((m) => (m.id === normalizedEntry.id ? normalizedEntry : m))
+    );
+    logActivity(
+      'SYSTEM_EVENT',
+      `Updated Bulk Stock In file item "${normalizedEntry.description}" (Ref: ${normalizedEntry.refNumber}): qty +${oldQty} → +${nextAddedQty}.`,
+      'Warehouse'
+    );
+  };
+
+  const handleDeleteBulkInFileItem = async (entry: StockMovementEntry) => {
+    if (currentUser?.role !== 'ADMIN') return;
+    const nowIso = new Date().toISOString();
+    const qtyToReverse = Math.max(0, Number(entry.quantity) || 0);
+    const matched = findMatchingInventoryItemForMovement(entry);
+    if (matched && qtyToReverse > 0) {
+      const updatedStockDoc: WarehouseInventoryItem = {
+        ...matched,
+        quantity: Math.max(0, (Number(matched.quantity) || 0) - qtyToReverse),
+        updatedAt: nowIso,
+        updatedBy: currentUser.name,
+      };
+      await saveDocument('warehouseItems', updatedStockDoc);
+      setWarehouseItems((prev) =>
+        prev.map((w) => (w.id === updatedStockDoc.id ? updatedStockDoc : w))
+      );
+    }
+
+    await removeDocument('stockMovements', entry.id);
+    setStockMovements((prev) => prev.filter((m) => m.id !== entry.id));
+    logActivity(
+      'SYSTEM_EVENT',
+      `Deleted Bulk Stock In file item "${entry.description}" (Ref: ${entry.refNumber}, -${qtyToReverse} ${entry.uom}).`,
+      'Warehouse'
+    );
+  };
+
+  const handleAddBulkInFileItem = async (params: {
+    bulkBatchId?: string;
+    sourceFileName?: string;
+    refNumber: string;
+    date: string;
+    branchCode: WarehouseBranchCode;
+    supplierOrSource: string;
+    notes?: string;
+    performedBy?: string;
+    itemCode?: string;
+    description: string;
+    category: string;
+    batchNo?: string;
+    expiryDate?: string;
+    uom: string;
+    unitPrice: number;
+    quantity: number;
+  }) => {
+    if (currentUser?.role !== 'ADMIN') return;
+    const cleanDesc = params.description.trim();
+    const delta = Number(params.quantity) || 0;
+    if (!cleanDesc || delta <= 0) return;
+
+    const nowIso = new Date().toISOString();
+    const performer = currentUser.name || 'Super Admin';
+    const branchName = getBranchByCode(params.branchCode)?.name || params.branchCode;
+    const normalizedCat = (params.category || 'GENERAL').trim().toUpperCase();
+    const cleanBatch = (params.batchNo || '').trim();
+    const cleanCode = (params.itemCode || '').trim();
+    const cleanExp = (params.expiryDate || '').trim() || undefined;
+    const deliveryDate = params.date || nowIso.slice(0, 10);
+    const refNum = params.refNumber.trim() || `DEL-${deliveryDate.replace(/-/g, '').slice(2)}`;
+    const fromSource = params.supplierOrSource.trim() || 'Supplier / Bulk Delivery';
+
+    const hasCategory = warehouseCategories.some(
+      (c) => c.name.trim().toUpperCase() === normalizedCat
+    );
+    if (normalizedCat && !hasCategory) {
+      const nextSortOrder =
+        warehouseCategories.reduce((max, c) => Math.max(max, c.sortOrder || 0), 0) + 1;
+      const newCategoryDoc: WarehouseCategory = {
+        id: `cat-${Date.now()}-${nextSortOrder}-${Math.random().toString(36).slice(2, 5)}`,
+        name: normalizedCat,
+        sortOrder: nextSortOrder,
+        updatedAt: nowIso,
+        updatedBy: performer,
+      };
+      await saveDocument('warehouseCategories', newCategoryDoc);
+      setWarehouseCategories((prev) => [...prev, newCategoryDoc]);
+    }
+
+    const descLower = cleanDesc.toLowerCase();
+    const batchLower = cleanBatch.toLowerCase();
+    const codeLower = cleanCode.toLowerCase();
+    const branchItems = warehouseItems.filter((w) => w.branchCode === params.branchCode);
+    const matched =
+      branchItems.find(
+        (w) =>
+          (w.description || '').trim().toLowerCase() === descLower &&
+          (w.batchNo || '').trim().toLowerCase() === batchLower
+      ) ||
+      branchItems.find(
+        (w) =>
+          (codeLower &&
+            (w.itemCode || '').trim().toLowerCase() === codeLower &&
+            (w.batchNo || '').trim().toLowerCase() === batchLower) ||
+          ((w.description || '').trim().toLowerCase() === descLower && !batchLower)
+      );
+
+    let savedItem: WarehouseInventoryItem;
+    let prevQty = 0;
+    let nextQty = delta;
+
+    if (matched) {
+      prevQty = Number(matched.quantity) || 0;
+      nextQty = prevQty + delta;
+      savedItem = {
+        ...matched,
+        itemCode: cleanCode || matched.itemCode || undefined,
+        batchNo: cleanBatch || matched.batchNo || '',
+        expiryDate: cleanExp || matched.expiryDate || undefined,
+        unitPrice: Number(params.unitPrice) > 0 ? Number(params.unitPrice) : matched.unitPrice,
+        quantity: nextQty,
+        updatedAt: nowIso,
+        updatedBy: performer,
+      };
+      await saveDocument('warehouseItems', savedItem);
+      setWarehouseItems((prev) => prev.map((w) => (w.id === savedItem.id ? savedItem : w)));
+    } else {
+      const resolvedCode =
+        cleanCode ||
+        findStockReferenceByDescription(cleanDesc, warehouseItems, params.branchCode)?.itemCode ||
+        undefined;
+      savedItem = {
+        id: `wh-${params.branchCode.toLowerCase()}-${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 6)}`,
+        itemCode: resolvedCode,
+        description: cleanDesc,
+        category: normalizedCat,
+        batchNo: cleanBatch,
+        expiryDate: cleanExp,
+        uom: params.uom || 'Pack',
+        unitPrice: Math.max(0, Number(params.unitPrice) || 0),
+        branchCode: params.branchCode,
+        branchName,
+        quantity: delta,
+        reorderLevel: 2,
+        updatedAt: nowIso,
+        updatedBy: performer,
+      };
+      await saveDocument('warehouseItems', savedItem);
+      setWarehouseItems((prev) => [savedItem, ...prev]);
+    }
+
+    const newMovement: StockMovementEntry = {
+      id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: deliveryDate,
+      timestamp: nowIso,
+      movementType: 'STOCK_IN',
+      status: 'COMPLETED',
+      branchCode: params.branchCode,
+      branchName,
+      fromBranchName: fromSource,
+      toBranchCode: params.branchCode,
+      toBranchName: branchName,
+      itemId: savedItem.id,
+      itemCode: savedItem.itemCode,
+      description: savedItem.description,
+      category: savedItem.category,
+      batchNo: savedItem.batchNo,
+      uom: savedItem.uom,
+      unitPrice: savedItem.unitPrice,
+      quantity: delta,
+      previousQty: prevQty,
+      newQty: nextQty,
+      refNumber: refNum,
+      ...(params.bulkBatchId ? { bulkBatchId: params.bulkBatchId } : {}),
+      ...(params.sourceFileName?.trim()
+        ? { sourceFileName: params.sourceFileName.trim() }
+        : {}),
+      ...(savedItem.expiryDate ? { expiryDate: savedItem.expiryDate } : {}),
+      performedBy: params.bulkBatchId ? performer : params.performedBy || performer,
+      notes: params.notes?.trim() || 'Bulk stock delivery (Stock In)',
+    };
+
+    await saveDocument('stockMovements', newMovement);
+    setStockMovements((prev) => [newMovement, ...prev]);
+    logActivity(
+      'SYSTEM_EVENT',
+      `Added stock item "${savedItem.description}" (+${delta} ${savedItem.uom}) to Bulk Stock In file ${refNum} (${branchName}).`,
+      'Warehouse'
+    );
+  };
+
   // Store Concern Ticketing CRUD Handlers
   const handleCreateStoreTicket = async (payload: {
     branch: string;
@@ -4166,6 +4425,9 @@ export default function App() {
                 onAddLedgerEntry={handleAddLedgerEntry}
                 onUpdateLedgerEntry={handleUpdateLedgerEntry}
                 onDeleteLedgerEntry={handleDeleteLedgerEntry}
+                onAddBulkInFileItem={handleAddBulkInFileItem}
+                onUpdateBulkInFileItem={handleUpdateBulkInFileItem}
+                onDeleteBulkInFileItem={handleDeleteBulkInFileItem}
               />
             ) : activeTab === 'store-tickets' &&
               (currentUser.role === 'ADMIN' ||

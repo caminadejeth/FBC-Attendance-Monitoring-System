@@ -150,6 +150,29 @@ interface WarehouseInventoryDashboardProps {
   ) => Promise<void> | void;
   onUpdateLedgerEntry: (entry: StockMovementEntry) => Promise<void> | void;
   onDeleteLedgerEntry: (entryId: string) => Promise<void> | void;
+  onAddBulkInFileItem?: (params: {
+    bulkBatchId?: string;
+    sourceFileName?: string;
+    refNumber: string;
+    date: string;
+    branchCode: WarehouseBranchCode;
+    supplierOrSource: string;
+    notes?: string;
+    performedBy?: string;
+    itemCode?: string;
+    description: string;
+    category: string;
+    batchNo?: string;
+    expiryDate?: string;
+    uom: string;
+    unitPrice: number;
+    quantity: number;
+  }) => Promise<void> | void;
+  onUpdateBulkInFileItem?: (
+    prevEntry: StockMovementEntry,
+    updatedEntry: StockMovementEntry
+  ) => Promise<void> | void;
+  onDeleteBulkInFileItem?: (entry: StockMovementEntry) => Promise<void> | void;
 }
 
 type WarehouseSubTab = 'inventory' | 'str' | 'ledger' | 'bulkInFiles';
@@ -224,6 +247,9 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
   onAddLedgerEntry,
   onUpdateLedgerEntry,
   onDeleteLedgerEntry,
+  onAddBulkInFileItem,
+  onUpdateBulkInFileItem,
+  onDeleteBulkInFileItem,
 }) => {
   const isSuperAdmin = currentUser.role === 'ADMIN';
   const canViewLedger = true;
@@ -433,6 +459,20 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
   const [viewingBulkInFile, setViewingBulkInFile] =
     useState<BulkStockInFileRecord | null>(null);
   const [bulkInFileDetailSearch, setBulkInFileDetailSearch] = useState<string>('');
+  const [bulkFileItemModalMode, setBulkFileItemModalMode] = useState<'ADD' | 'EDIT' | null>(
+    null
+  );
+  const [editingBulkFileItem, setEditingBulkFileItem] =
+    useState<StockMovementEntry | null>(null);
+  const [bulkEditCode, setBulkEditCode] = useState<string>('');
+  const [bulkEditDesc, setBulkEditDesc] = useState<string>('');
+  const [bulkEditCat, setBulkEditCat] = useState<string>('BEVERAGE');
+  const [bulkEditBatch, setBulkEditBatch] = useState<string>('');
+  const [bulkEditExpiry, setBulkEditExpiry] = useState<string>('');
+  const [bulkEditUom, setBulkEditUom] = useState<string>('Pack');
+  const [bulkEditQty, setBulkEditQty] = useState<string>('1');
+  const [bulkEditPrice, setBulkEditPrice] = useState<string>('0');
+  const [isSavingBulkFileItem, setIsSavingBulkFileItem] = useState<boolean>(false);
 
   const itemModalReferences = useMemo(
     () => getUniqueStockReferences(inventoryItems, itemBranch),
@@ -1322,6 +1362,11 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
     bulkFilesEndDate,
   ]);
 
+  const activeViewingBulkFile = useMemo(() => {
+    if (!viewingBulkInFile) return null;
+    return bulkStockInFiles.find((f) => f.id === viewingBulkInFile.id) || null;
+  }, [viewingBulkInFile, bulkStockInFiles]);
+
   const resolveMovementExpiryDate = (mov: StockMovementEntry): string => {
     if (mov.expiryDate) return mov.expiryDate;
     const matchedItem = inventoryItems.find(
@@ -1337,6 +1382,166 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
       resolveItemExpiryDate({ expiryDate: mov.expiryDate, batchNo: mov.batchNo }) ||
       ''
     );
+  };
+
+  const bulkFileModalReferences = useMemo(() => {
+    if (!activeViewingBulkFile) return [];
+    return getUniqueStockReferences(inventoryItems, activeViewingBulkFile.branchCode);
+  }, [inventoryItems, activeViewingBulkFile]);
+
+  const handleOpenAddBulkFileItem = (file: BulkStockInFileRecord) => {
+    if (!isSuperAdmin || !file) return;
+    setBulkFileItemModalMode('ADD');
+    setEditingBulkFileItem(null);
+    setBulkEditCode('');
+    setBulkEditDesc('');
+    setBulkEditCat(categoryOptions[0] || 'BEVERAGE');
+    setBulkEditBatch('');
+    setBulkEditExpiry('');
+    setBulkEditUom('Pack');
+    setBulkEditQty('1');
+    setBulkEditPrice('0');
+  };
+
+  const handleOpenEditBulkFileItem = (item: StockMovementEntry) => {
+    if (!isSuperAdmin) return;
+    setBulkFileItemModalMode('EDIT');
+    setEditingBulkFileItem(item);
+    setBulkEditCode(item.itemCode || '');
+    setBulkEditDesc(item.description || '');
+    setBulkEditCat(item.category || categoryOptions[0] || 'BEVERAGE');
+    setBulkEditBatch(item.batchNo || '');
+    setBulkEditExpiry(resolveMovementExpiryDate(item) || '');
+    setBulkEditUom(item.uom || 'Pack');
+    setBulkEditQty(String(Number(item.quantity) || 0));
+    setBulkEditPrice(String(Number(item.unitPrice) || 0));
+  };
+
+  const handleCloseBulkFileItemModal = () => {
+    setBulkFileItemModalMode(null);
+    setEditingBulkFileItem(null);
+  };
+
+  const handleBulkFileItemCodeChange = (rawCode: string) => {
+    setBulkEditCode(rawCode);
+    if (bulkFileItemModalMode !== 'ADD' || !activeViewingBulkFile) return;
+    const match = findStockReferenceByCode(
+      rawCode,
+      inventoryItems,
+      activeViewingBulkFile.branchCode
+    );
+    if (match) {
+      setBulkEditDesc(match.description);
+      if (match.category) setBulkEditCat(match.category);
+      if (match.uom) setBulkEditUom(match.uom);
+      if (Number(match.unitPrice) > 0) setBulkEditPrice(String(match.unitPrice));
+    }
+  };
+
+  const handleBulkFileItemDescChange = (rawDesc: string) => {
+    setBulkEditDesc(rawDesc);
+    if (bulkFileItemModalMode !== 'ADD' || !activeViewingBulkFile) return;
+    const match = findStockReferenceByDescription(
+      rawDesc,
+      inventoryItems,
+      activeViewingBulkFile.branchCode
+    );
+    if (match) {
+      if (match.itemCode && !bulkEditCode.trim()) setBulkEditCode(match.itemCode);
+      if (match.category) setBulkEditCat(match.category);
+      if (match.uom) setBulkEditUom(match.uom);
+      if (Number(match.unitPrice) > 0) setBulkEditPrice(String(match.unitPrice));
+    }
+  };
+
+  const handleSubmitBulkFileItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin || !bulkFileItemModalMode) return;
+    const cleanDesc = bulkEditDesc.trim();
+    if (!cleanDesc) {
+      showErrorAlert('Missing Description', 'Item description is required.');
+      return;
+    }
+    const nextQty = Number(bulkEditQty);
+    if (!Number.isFinite(nextQty) || nextQty <= 0) {
+      showErrorAlert('Invalid Quantity', 'Quantity added must be greater than 0.');
+      return;
+    }
+    const nextPrice = Math.max(0, Number(bulkEditPrice) || 0);
+    const cleanExp = normalizeExpiryDate(bulkEditExpiry) || bulkEditExpiry.trim() || undefined;
+
+    setIsSavingBulkFileItem(true);
+    try {
+      if (bulkFileItemModalMode === 'ADD') {
+        if (!activeViewingBulkFile || !onAddBulkInFileItem) return;
+        await onAddBulkInFileItem({
+          bulkBatchId: activeViewingBulkFile.bulkBatchId,
+          sourceFileName: activeViewingBulkFile.sourceFileName,
+          refNumber: activeViewingBulkFile.refNumber,
+          date: activeViewingBulkFile.date,
+          branchCode: activeViewingBulkFile.branchCode,
+          supplierOrSource: activeViewingBulkFile.supplierOrSource,
+          notes: activeViewingBulkFile.notes,
+          performedBy: activeViewingBulkFile.performedBy,
+          itemCode: bulkEditCode.trim() || undefined,
+          description: cleanDesc,
+          category: bulkEditCat || categoryOptions[0] || 'GENERAL',
+          batchNo: bulkEditBatch.trim(),
+          expiryDate: cleanExp,
+          uom: bulkEditUom || 'Pack',
+          unitPrice: nextPrice,
+          quantity: nextQty,
+        });
+        handleCloseBulkFileItemModal();
+        showActionSuccessToast(
+          `Added "${cleanDesc}" (+${nextQty} ${bulkEditUom || 'Pack'}) to ${activeViewingBulkFile.refNumber}`
+        );
+      } else {
+        if (!editingBulkFileItem) return;
+        const updatedEntry: StockMovementEntry = {
+          ...editingBulkFileItem,
+          itemCode: bulkEditCode.trim() || undefined,
+          description: cleanDesc,
+          category: bulkEditCat || editingBulkFileItem.category,
+          batchNo: bulkEditBatch.trim(),
+          ...(cleanExp ? { expiryDate: cleanExp } : { expiryDate: undefined }),
+          uom: bulkEditUom || editingBulkFileItem.uom,
+          unitPrice: nextPrice,
+          quantity: nextQty,
+          newQty: Math.max(0, (Number(editingBulkFileItem.previousQty) || 0) + nextQty),
+        };
+        if (onUpdateBulkInFileItem) {
+          await onUpdateBulkInFileItem(editingBulkFileItem, updatedEntry);
+        } else {
+          await onUpdateLedgerEntry(updatedEntry);
+        }
+        handleCloseBulkFileItemModal();
+        showActionSuccessToast(`Updated "${cleanDesc}" (+${nextQty} ${updatedEntry.uom})`);
+      }
+    } finally {
+      setIsSavingBulkFileItem(false);
+    }
+  };
+
+  const handleConfirmDeleteBulkFileItem = async (item: StockMovementEntry) => {
+    if (!isSuperAdmin) return;
+    const qty = Number(item.quantity) || 0;
+    const result = await yellowCabSwal.fire({
+      icon: 'warning',
+      title: 'Delete Bulk Stock Item?',
+      html: `<div style="font-size:13px;line-height:1.5;">Remove <strong>${item.description}</strong> (<strong>+${qty.toLocaleString()} ${item.uom}</strong>) from <strong>${item.refNumber}</strong>?<br/><span style="color:#6b7280;font-size:12px;">This will also deduct ${qty.toLocaleString()} ${item.uom} from ${item.branchName} on-hand inventory.</span></div>`,
+      showCancelButton: true,
+      confirmButtonText: 'Delete Item',
+      cancelButtonText: 'Cancel',
+    });
+    if (!result.isConfirmed) return;
+
+    if (onDeleteBulkInFileItem) {
+      await onDeleteBulkInFileItem(item);
+    } else {
+      await onDeleteLedgerEntry(item.id);
+    }
+    showActionSuccessToast(`Deleted "${item.description}" from ${item.refNumber}`);
   };
 
   const buildBulkInFileWorksheet = (file: BulkStockInFileRecord): XLSX.WorkSheet => {
@@ -9909,17 +10114,17 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
       {/* ===================================================================== */}
       {/* SUPER ADMIN BULK STOCK IN FILE VIEWER MODAL                           */}
       {/* ===================================================================== */}
-      {viewingBulkInFile && isSuperAdmin && (() => {
+      {activeViewingBulkFile && isSuperAdmin && (() => {
         const detailQ = bulkInFileDetailSearch.trim().toLowerCase();
         const filteredItems = detailQ
-          ? viewingBulkInFile.items.filter(
+          ? activeViewingBulkFile.items.filter(
               (item) =>
                 (item.description || '').toLowerCase().includes(detailQ) ||
                 (item.itemCode || '').toLowerCase().includes(detailQ) ||
                 (item.category || '').toLowerCase().includes(detailQ) ||
                 (item.batchNo || '').toLowerCase().includes(detailQ)
             )
-          : viewingBulkInFile.items;
+          : activeViewingBulkFile.items;
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/75 backdrop-blur-xs p-2 sm:p-4">
@@ -9931,11 +10136,11 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                   </div>
                   <div className="min-w-0">
                     <h3 className="text-xs font-black uppercase tracking-wider truncate">
-                      Bulk Stock In File · {viewingBulkInFile.refNumber}
+                      Bulk Stock In File · {activeViewingBulkFile.refNumber}
                     </h3>
                     <div className="text-[11px] font-mono text-zinc-300 truncate">
-                      {viewingBulkInFile.branchName} ({viewingBulkInFile.branchCode}) ·{' '}
-                      {viewingBulkInFile.date} · From {viewingBulkInFile.supplierOrSource}
+                      {activeViewingBulkFile.branchName} ({activeViewingBulkFile.branchCode}) ·{' '}
+                      {activeViewingBulkFile.date} · From {activeViewingBulkFile.supplierOrSource}
                     </div>
                   </div>
                 </div>
@@ -9956,7 +10161,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                     DR / Ref #
                   </span>
                   <span className="font-mono font-black text-zinc-950">
-                    {viewingBulkInFile.refNumber}
+                    {activeViewingBulkFile.refNumber}
                   </span>
                 </div>
                 <div>
@@ -9964,7 +10169,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                     Receiving Branch
                   </span>
                   <span className="font-bold text-zinc-900">
-                    {viewingBulkInFile.branchName} ({viewingBulkInFile.branchCode})
+                    {activeViewingBulkFile.branchName} ({activeViewingBulkFile.branchCode})
                   </span>
                 </div>
                 <div>
@@ -9972,7 +10177,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                     Supplier / Source
                   </span>
                   <span className="font-semibold text-zinc-900">
-                    {viewingBulkInFile.supplierOrSource}
+                    {activeViewingBulkFile.supplierOrSource}
                   </span>
                 </div>
                 <div>
@@ -9980,39 +10185,39 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                     Recorded By
                   </span>
                   <span className="font-semibold text-zinc-900">
-                    {viewingBulkInFile.performedBy}
-                    {viewingBulkInFile.timestamp && (
+                    {activeViewingBulkFile.performedBy}
+                    {activeViewingBulkFile.timestamp && (
                       <span className="block font-mono text-[10px] text-zinc-500 font-normal">
-                        {formatStrDateTime(viewingBulkInFile.timestamp)}
+                        {formatStrDateTime(activeViewingBulkFile.timestamp)}
                       </span>
                     )}
                   </span>
                 </div>
-                {(viewingBulkInFile.notes || viewingBulkInFile.sourceFileName) && (
+                {(activeViewingBulkFile.notes || activeViewingBulkFile.sourceFileName) && (
                   <div className="col-span-2 sm:col-span-4 pt-1 border-t border-zinc-200 text-[11px] text-zinc-700 flex flex-wrap items-center gap-x-4 gap-y-1">
-                    {viewingBulkInFile.sourceFileName && (
+                    {activeViewingBulkFile.sourceFileName && (
                       <span>
                         <span className="font-black uppercase text-[10px] text-zinc-500 mr-1.5">
                           Source File:
                         </span>
                         <span className="font-mono font-bold text-emerald-800">
-                          {viewingBulkInFile.sourceFileName}
+                          {activeViewingBulkFile.sourceFileName}
                         </span>
                       </span>
                     )}
-                    {viewingBulkInFile.notes && (
+                    {activeViewingBulkFile.notes && (
                       <span>
                         <span className="font-black uppercase text-[10px] text-zinc-500 mr-1.5">
                           Notes:
                         </span>
-                        {viewingBulkInFile.notes}
+                        {activeViewingBulkFile.notes}
                       </span>
                     )}
                   </div>
                 )}
               </div>
 
-              {/* Search Inside File */}
+              {/* Search Inside File & Add Item Button */}
               <div className="px-4 py-2 border-b border-zinc-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div className="relative flex-1 min-w-[200px] max-w-sm">
                   <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -10024,8 +10229,18 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                     className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
                   />
                 </div>
-                <div className="text-[11px] font-mono text-zinc-500 tabular-nums">
-                  Showing {filteredItems.length} of {viewingBulkInFile.items.length} item(s)
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
+                    Showing {filteredItems.length} of {activeViewingBulkFile.items.length} item(s)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAddBulkFileItem(activeViewingBulkFile)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 border-2 border-zinc-950 text-[11px] font-black uppercase cursor-pointer shadow-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Item
+                  </button>
                 </div>
               </div>
 
@@ -10037,7 +10252,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                     const price = Number(item.unitPrice) || 0;
                     const exp = resolveMovementExpiryDate(item);
                     return (
-                      <div key={`mob-file-item-${item.id}`} className="p-3 space-y-1 text-xs">
+                      <div key={`mob-file-item-${item.id}`} className="p-3 space-y-2 text-xs">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
                             <div className="font-bold text-zinc-950 break-words">
@@ -10058,11 +10273,31 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                             </div>
                           </div>
                         </div>
-                        {price > 0 && (
-                          <div className="text-[10px] font-mono text-zinc-600 text-right">
-                            Unit: ₱{price.toFixed(2)} · Line: ₱{(qty * price).toFixed(2)}
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          {price > 0 ? (
+                            <span className="text-[10px] font-mono text-zinc-600">
+                              Unit: ₱{price.toFixed(2)} · Line: ₱{(qty * price).toFixed(2)}
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditBulkFileItem(item)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-100 hover:bg-amber-100 text-zinc-900 border border-zinc-300 text-[10px] font-black uppercase cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmDeleteBulkFileItem(item)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-black uppercase cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" /> Delete
+                            </button>
                           </div>
-                        )}
+                        </div>
                       </div>
                     );
                   })}
@@ -10082,6 +10317,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                       <th className="px-3 py-2 text-right">New</th>
                       <th className="px-3 py-2 text-right">Price</th>
                       <th className="px-3 py-2 text-right">Line Total</th>
+                      <th className="px-3 py-2 text-center w-28">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-200">
@@ -10127,6 +10363,26 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                           <td className="px-3 py-2 text-right font-mono font-bold tabular-nums text-zinc-950 whitespace-nowrap">
                             ₱{(qty * price).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
+                          <td className="px-3 py-2 text-center whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditBulkFileItem(item)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-100 hover:bg-amber-100 text-zinc-900 border border-zinc-300 text-[10px] font-black uppercase cursor-pointer"
+                                title="Edit stock item in this file"
+                              >
+                                <Pencil className="w-3 h-3" /> Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmDeleteBulkFileItem(item)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-black uppercase cursor-pointer"
+                                title="Delete stock item from this file"
+                              >
+                                <Trash2 className="w-3 h-3" /> Delete
+                              </button>
+                            </div>
+                          </td>
                         </tr>
                       );
                     })}
@@ -10138,14 +10394,14 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
               <div className="px-4 py-3 border-t border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
                 <div className="flex flex-wrap items-center gap-2 font-mono font-bold text-[11px]">
                   <span className="px-2 py-0.5 rounded bg-zinc-200 text-zinc-900">
-                    Items: {viewingBulkInFile.items.length}
+                    Items: {activeViewingBulkFile.items.length}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
-                    Total Stock In: +{viewingBulkInFile.totalQtyAdded.toLocaleString()}
+                    Total Stock In: +{activeViewingBulkFile.totalQtyAdded.toLocaleString()}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300">
                     Total Value: ₱
-                    {viewingBulkInFile.totalValue.toLocaleString(undefined, {
+                    {activeViewingBulkFile.totalValue.toLocaleString(undefined, {
                       minimumFractionDigits: 2,
                       maximumFractionDigits: 2,
                     })}
@@ -10161,7 +10417,7 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleExportSingleBulkInFileXlsx(viewingBulkInFile)}
+                    onClick={() => handleExportSingleBulkInFileXlsx(activeViewingBulkFile)}
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -10169,6 +10425,267 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ===================================================================== */}
+      {/* SUPER ADMIN ADD / EDIT BULK STOCK IN FILE ITEM MODAL                  */}
+      {/* ===================================================================== */}
+      {bulkFileItemModalMode && isSuperAdmin && (() => {
+        const isAddMode = bulkFileItemModalMode === 'ADD';
+        const targetBranchCode =
+          (isAddMode ? activeViewingBulkFile?.branchCode : editingBulkFileItem?.branchCode) ||
+          defaultUserBranch;
+        const targetRef =
+          (isAddMode ? activeViewingBulkFile?.refNumber : editingBulkFileItem?.refNumber) || '';
+        const targetBranchName =
+          (isAddMode ? activeViewingBulkFile?.branchName : editingBulkFileItem?.branchName) ||
+          getBranchByCode(targetBranchCode)?.name ||
+          targetBranchCode;
+
+        const addPrevQty = (() => {
+          if (!isAddMode) return Number(editingBulkFileItem?.previousQty) || 0;
+          const descLower = bulkEditDesc.trim().toLowerCase();
+          const batchLower = bulkEditBatch.trim().toLowerCase();
+          const codeLower = bulkEditCode.trim().toLowerCase();
+          if (!descLower && !codeLower) return 0;
+          const branchStock = inventoryItems.filter((w) => w.branchCode === targetBranchCode);
+          const matched =
+            branchStock.find(
+              (w) =>
+                (w.description || '').trim().toLowerCase() === descLower &&
+                (w.batchNo || '').trim().toLowerCase() === batchLower
+            ) ||
+            branchStock.find(
+              (w) =>
+                (codeLower &&
+                  (w.itemCode || '').trim().toLowerCase() === codeLower &&
+                  (w.batchNo || '').trim().toLowerCase() === batchLower) ||
+                ((w.description || '').trim().toLowerCase() === descLower && !batchLower)
+            );
+          return Number(matched?.quantity) || 0;
+        })();
+
+        return (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/75 backdrop-blur-xs p-3 sm:p-4">
+            <div className="bg-white rounded-xl border-2 border-zinc-950 shadow-2xl w-full max-w-lg overflow-hidden flex flex-col">
+              <div className="bg-zinc-950 text-amber-400 px-4 py-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {isAddMode ? (
+                    <Plus className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <Pencil className="w-4 h-4 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-black uppercase tracking-wider truncate">
+                      {isAddMode ? 'Add Stock Item to Bulk File' : 'Edit Bulk Stock In Item'}
+                    </h3>
+                    <p className="text-[11px] font-mono text-zinc-300 truncate">
+                      {targetRef} · {targetBranchName}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCloseBulkFileItemModal}
+                  className="text-zinc-400 hover:text-white cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitBulkFileItem} className="p-4 space-y-3 text-xs">
+                {isAddMode && (
+                  <>
+                    <datalist id="bulk-file-add-code-list">
+                      {bulkFileModalReferences
+                        .filter((r) => Boolean(r.itemCode))
+                        .map((r) => (
+                          <option key={`code-${r.itemCode}-${r.description}`} value={r.itemCode}>
+                            {r.description}
+                          </option>
+                        ))}
+                    </datalist>
+                    <datalist id="bulk-file-add-desc-list">
+                      {bulkFileModalReferences.map((r) => (
+                        <option key={`desc-${r.description}-${r.itemCode || ''}`} value={r.description}>
+                          {r.itemCode ? `${r.itemCode} · ` : ''}{r.category}
+                        </option>
+                      ))}
+                    </datalist>
+                  </>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-zinc-600 mb-1">
+                      Item Code
+                    </label>
+                    <input
+                      type="text"
+                      list={isAddMode ? 'bulk-file-add-code-list' : undefined}
+                      value={bulkEditCode}
+                      onChange={(e) => handleBulkFileItemCodeChange(e.target.value)}
+                      placeholder="Optional code"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-300 font-mono font-bold text-zinc-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-black uppercase text-zinc-600 mb-1">
+                      Description *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      list={isAddMode ? 'bulk-file-add-desc-list' : undefined}
+                      value={bulkEditDesc}
+                      onChange={(e) => handleBulkFileItemDescChange(e.target.value)}
+                      placeholder={isAddMode ? 'Type or pick stock item description' : undefined}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-300 font-bold text-zinc-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-zinc-600 mb-1">
+                      Category
+                    </label>
+                    <select
+                      value={bulkEditCat}
+                      onChange={(e) => setBulkEditCat(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-300 font-bold text-zinc-900 bg-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    >
+                      {Array.from(new Set([...categoryOptions, bulkEditCat]))
+                        .filter(Boolean)
+                        .map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-zinc-600 mb-1">
+                      Batch No
+                    </label>
+                    <input
+                      type="text"
+                      value={bulkEditBatch}
+                      onChange={(e) => setBulkEditBatch(e.target.value)}
+                      placeholder="e.g. BATCH-01"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-300 font-mono text-zinc-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-zinc-600 mb-1">
+                      Expiry Date
+                    </label>
+                    <input
+                      type="date"
+                      value={bulkEditExpiry}
+                      onChange={(e) => setBulkEditExpiry(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-300 font-mono text-zinc-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-zinc-600 mb-1">
+                      UOM
+                    </label>
+                    <select
+                      value={bulkEditUom}
+                      onChange={(e) => setBulkEditUom(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-300 font-bold text-zinc-900 bg-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    >
+                      {Array.from(new Set([...WAREHOUSE_UOMS, bulkEditUom]))
+                        .filter(Boolean)
+                        .map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-zinc-600 mb-1">
+                      Qty (+) *
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      required
+                      value={bulkEditQty}
+                      onChange={(e) => setBulkEditQty(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-300 font-mono font-black text-emerald-700 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-zinc-600 mb-1">
+                      Unit Price (₱)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={bulkEditPrice}
+                      onChange={(e) => setBulkEditPrice(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-300 font-mono font-bold text-zinc-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-zinc-50 border border-zinc-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                  <span className="text-zinc-600">
+                    Prev: <strong>{addPrevQty}</strong> → New:{' '}
+                    <strong className="text-zinc-950">
+                      {addPrevQty + Math.max(0, Number(bulkEditQty) || 0)}
+                    </strong>
+                  </span>
+                  <span className="font-bold text-zinc-900">
+                    Line Total: ₱
+                    {(
+                      Math.max(0, Number(bulkEditQty) || 0) *
+                      Math.max(0, Number(bulkEditPrice) || 0)
+                    ).toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-200">
+                  <button
+                    type="button"
+                    onClick={handleCloseBulkFileItemModal}
+                    className="px-3.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 font-bold uppercase cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingBulkFileItem}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-zinc-950 border-2 border-zinc-950 font-black uppercase cursor-pointer"
+                  >
+                    {isAddMode ? (
+                      <Plus className="w-3.5 h-3.5" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    {isSavingBulkFileItem
+                      ? 'Saving...'
+                      : isAddMode
+                      ? 'Add to File'
+                      : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         );
