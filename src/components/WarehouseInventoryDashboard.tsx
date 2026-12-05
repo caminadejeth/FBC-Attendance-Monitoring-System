@@ -423,10 +423,6 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
   const [bulkInNotes, setBulkInNotes] = useState<string>('');
   const [bulkInSourceFileName, setBulkInSourceFileName] = useState<string>('');
   const [bulkInLines, setBulkInLines] = useState<BulkStockInLine[]>([]);
-  const [isBulkPickerOpen, setIsBulkPickerOpen] = useState<boolean>(false);
-  const [bulkPickerSearch, setBulkPickerSearch] = useState<string>('');
-  const [bulkPickerCategory, setBulkPickerCategory] = useState<string>('ALL');
-  const [bulkPickerSource, setBulkPickerSource] = useState<'BRANCH' | 'CATALOG'>('BRANCH');
   const [isSubmittingBulkIn, setIsSubmittingBulkIn] = useState<boolean>(false);
 
   // Super Admin Bulk Stock In Files Viewer & Filters
@@ -458,34 +454,6 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
       .filter((item) => item.branchCode === bulkInBranch)
       .sort((a, b) => a.description.localeCompare(b.description));
   }, [inventoryItems, bulkInBranch]);
-
-  const filteredBulkBranchStock = useMemo(() => {
-    const q = bulkPickerSearch.toLowerCase().trim();
-    return bulkBranchStock.filter((item) => {
-      if (bulkPickerCategory !== 'ALL' && item.category !== bulkPickerCategory) return false;
-      if (!q) return true;
-      return (
-        (item.description || '').toLowerCase().includes(q) ||
-        (item.itemCode || '').toLowerCase().includes(q) ||
-        (item.batchNo || '').toLowerCase().includes(q) ||
-        (item.category || '').toLowerCase().includes(q)
-      );
-    });
-  }, [bulkBranchStock, bulkPickerSearch, bulkPickerCategory]);
-
-  const filteredBulkCatalog = useMemo(() => {
-    const q = bulkPickerSearch.toLowerCase().trim();
-    return DEFAULT_STOCK_CATALOG.filter((item) => {
-      if (bulkPickerCategory !== 'ALL' && item.category !== bulkPickerCategory) return false;
-      if (!q) return true;
-      return (
-        item.description.toLowerCase().includes(q) ||
-        item.itemCode.toLowerCase().includes(q) ||
-        item.batchNo.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q)
-      );
-    });
-  }, [bulkPickerSearch, bulkPickerCategory]);
 
   const fillableMissingCodeCount = useMemo(() => {
     return monitoredInventoryItems.filter((item) => {
@@ -2485,12 +2453,6 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
     setBulkInNotes('');
     setBulkInSourceFileName('');
     setBulkInLines([createEmptyBulkInLine()]);
-    setIsBulkPickerOpen(true);
-    setBulkPickerSearch('');
-    setBulkPickerCategory('ALL');
-    setBulkPickerSource(
-      inventoryItems.some((i) => i.branchCode === preferredBranch) ? 'BRANCH' : 'CATALOG'
-    );
     setShowBulkStockInModal(true);
   };
 
@@ -2681,9 +2643,6 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
 
   const handleBulkInBranchChange = (nextBranch: WarehouseBranchCode) => {
     setBulkInBranch(nextBranch);
-    setBulkPickerSource(
-      inventoryItems.some((i) => i.branchCode === nextBranch) ? 'BRANCH' : 'CATALOG'
-    );
     // Re-bind any line itemId against the newly selected branch
     setBulkInLines((prev) =>
       prev.map((line) => {
@@ -2705,93 +2664,6 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
         return { ...line, itemId: matched?.id };
       })
     );
-  };
-
-  const handleAddStockItemToBulkIn = (chosen: WarehouseInventoryItem) => {
-    const resolvedCode =
-      (chosen.itemCode || '').trim() ||
-      findStockReferenceByDescription(chosen.description, inventoryItems, bulkInBranch)
-        ?.itemCode ||
-      '';
-    setBulkInLines((prev) => {
-      const cleanedPrev =
-        prev.length === 1 && !prev[0].description.trim() && !prev[0].itemCode.trim()
-          ? []
-          : prev;
-      const existingIdx = cleanedPrev.findIndex(
-        (l) =>
-          (l.itemId && l.itemId === chosen.id) ||
-          (l.description.trim().toLowerCase() === chosen.description.trim().toLowerCase() &&
-            l.batchNo.trim().toLowerCase() === (chosen.batchNo || '').trim().toLowerCase())
-      );
-      if (existingIdx >= 0) {
-        return cleanedPrev.map((l, idx) =>
-          idx === existingIdx ? { ...l, quantity: (Number(l.quantity) || 0) + 1 } : l
-        );
-      }
-      return [
-        ...cleanedPrev,
-        {
-          id: `bulkin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          itemId: chosen.id,
-          itemCode: resolvedCode,
-          description: chosen.description,
-          category: chosen.category,
-          batchNo: chosen.batchNo || '',
-          expiryDate: chosen.expiryDate || resolveItemExpiryDate(chosen) || '',
-          uom: chosen.uom || 'Pack',
-          unitPrice: Number(chosen.unitPrice) || 0,
-          quantity: 1,
-        },
-      ];
-    });
-  };
-
-  const handleAddCatalogItemToBulkIn = (
-    catItem: (typeof DEFAULT_STOCK_CATALOG)[number]
-  ) => {
-    const matchedBranch = bulkBranchStock.find(
-      (s) => s.description.toLowerCase() === catItem.description.toLowerCase()
-    );
-    if (matchedBranch) {
-      handleAddStockItemToBulkIn(matchedBranch);
-      return;
-    }
-    setBulkInLines((prev) => {
-      const cleanedPrev =
-        prev.length === 1 && !prev[0].description.trim() && !prev[0].itemCode.trim()
-          ? []
-          : prev;
-      const existingIdx = cleanedPrev.findIndex(
-        (l) => l.description.trim().toLowerCase() === catItem.description.trim().toLowerCase()
-      );
-      if (existingIdx >= 0) {
-        return cleanedPrev.map((l, idx) =>
-          idx === existingIdx ? { ...l, quantity: (Number(l.quantity) || 0) + 1 } : l
-        );
-      }
-      const refPrice =
-        findStockReferenceByDescription(
-          catItem.description,
-          inventoryItems,
-          bulkInBranch
-        )?.unitPrice ?? 0;
-      return [
-        ...cleanedPrev,
-        {
-          id: `bulkin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          itemId: undefined,
-          itemCode: catItem.itemCode || '',
-          description: catItem.description,
-          category: catItem.category,
-          batchNo: catItem.batchNo || '',
-          expiryDate: '',
-          uom: catItem.uom || 'Pack',
-          unitPrice: refPrice,
-          quantity: 1,
-        },
-      ];
-    });
   };
 
   const handleLoadLowStockToBulkIn = () => {
@@ -9606,19 +9478,6 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setIsBulkPickerOpen((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                      isBulkPickerOpen
-                        ? 'bg-zinc-950 text-amber-400'
-                        : 'bg-amber-400 hover:bg-amber-300 text-zinc-950 border border-zinc-950'
-                    }`}
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                    {isBulkPickerOpen ? 'Hide Quick-Select Picker' : 'Pick Items from Inventory'}
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={handleLoadLowStockToBulkIn}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-bold cursor-pointer transition-colors"
                     title="Auto-load low stock and 0-stock items in this branch"
@@ -9715,176 +9574,13 @@ export const WarehouseInventoryDashboard: React.FC<WarehouseInventoryDashboardPr
                 </div>
               </div>
 
-              {/* Scrollable Split Body: Optional Multi-Select Picker + Delivery Line Items */}
+              {/* Scrollable Body: Delivery Line Items */}
               <div className="flex-1 overflow-y-auto divide-y divide-zinc-200">
-                {isBulkPickerOpen && (
-                  <div className="p-3 bg-amber-50/40 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2 flex-1">
-                        <div className="inline-flex rounded-lg bg-white border border-zinc-300 p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setBulkPickerSource('BRANCH')}
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
-                              bulkPickerSource === 'BRANCH'
-                                ? 'bg-zinc-950 text-amber-400'
-                                : 'text-zinc-600 hover:text-zinc-950'
-                            }`}
-                          >
-                            Branch Stock ({bulkBranchStock.length})
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setBulkPickerSource('CATALOG')}
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
-                              bulkPickerSource === 'CATALOG'
-                                ? 'bg-zinc-950 text-amber-400'
-                                : 'text-zinc-600 hover:text-zinc-950'
-                            }`}
-                          >
-                            Master Catalog ({DEFAULT_STOCK_CATALOG.length})
-                          </button>
-                        </div>
-
-                        <div className="relative flex-1 min-w-[180px] max-w-xs">
-                          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            value={bulkPickerSearch}
-                            onChange={(e) => setBulkPickerSearch(e.target.value)}
-                            placeholder="Search item code, name, batch..."
-                            className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
-                          />
-                        </div>
-
-                        <select
-                          value={bulkPickerCategory}
-                          onChange={(e) => setBulkPickerCategory(e.target.value)}
-                          className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white text-xs font-bold text-zinc-800"
-                        >
-                          <option value="ALL">All Categories</option>
-                          {categoryOptions.map((c) => (
-                            <option key={c} value={c}>
-                              {c}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="max-h-48 overflow-y-auto rounded-lg border border-zinc-200 bg-white divide-y divide-zinc-100">
-                      {bulkPickerSource === 'BRANCH' ? (
-                        filteredBulkBranchStock.length === 0 ? (
-                          <div className="p-4 text-center text-xs text-zinc-500">
-                            No matching items in {getBranchByCode(bulkInBranch)?.name}. Switch to Master Catalog or type a new item below.
-                          </div>
-                        ) : (
-                          filteredBulkBranchStock.slice(0, 80).map((item) => {
-                            const isLow = isItemLowStock(item);
-                            const isAdded = bulkInLines.some(
-                              (l) =>
-                                l.itemId === item.id ||
-                                (l.description.trim().toLowerCase() ===
-                                  item.description.trim().toLowerCase() &&
-                                  l.batchNo.trim().toLowerCase() ===
-                                    (item.batchNo || '').trim().toLowerCase())
-                            );
-                            return (
-                              <div
-                                key={`bulk-pick-${item.id}`}
-                                className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-amber-50/60"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {item.itemCode && (
-                                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-600">
-                                        {item.itemCode}
-                                      </span>
-                                    )}
-                                    <span className="font-bold text-xs text-zinc-950 truncate">
-                                      {item.description}
-                                    </span>
-                                    <span className="text-[10px] font-semibold text-zinc-500">
-                                      · {item.category}
-                                    </span>
-                                    {item.batchNo && (
-                                      <span className="font-mono text-[10px] text-zinc-500">
-                                        · Batch {item.batchNo}
-                                      </span>
-                                    )}
-                                    {isLow && (
-                                      <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[9.5px] font-black uppercase">
-                                        {item.quantity <= 0 ? '0 Stock' : 'Low'}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-2.5 shrink-0">
-                                  <span className="font-mono text-[11px] font-bold text-zinc-600 tabular-nums">
-                                    On Hand: {item.quantity} {item.uom}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleAddStockItemToBulkIn(item)}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-black cursor-pointer transition-colors ${
-                                      isAdded
-                                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                                        : 'bg-zinc-950 hover:bg-zinc-800 text-amber-400'
-                                    }`}
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                    {isAdded ? '+1 More' : 'Add'}
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })
-                        )
-                      ) : filteredBulkCatalog.length === 0 ? (
-                        <div className="p-4 text-center text-xs text-zinc-500">
-                          No matching items in Master Catalog.
-                        </div>
-                      ) : (
-                        filteredBulkCatalog.slice(0, 80).map((catItem, idx) => (
-                          <div
-                            key={`bulk-cat-${catItem.itemCode || idx}-${catItem.description}`}
-                            className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-amber-50/60"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {catItem.itemCode && (
-                                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-600">
-                                    {catItem.itemCode}
-                                  </span>
-                                )}
-                                <span className="font-bold text-xs text-zinc-950 truncate">
-                                  {catItem.description}
-                                </span>
-                                <span className="text-[10px] font-semibold text-zinc-500">
-                                  · {catItem.category} · {catItem.uom}
-                                </span>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleAddCatalogItemToBulkIn(catItem)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-950 hover:bg-zinc-800 text-amber-400 text-[11px] font-black cursor-pointer shrink-0"
-                            >
-                              <Plus className="w-3 h-3" />
-                              Add
-                            </button>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
-
                 {/* Line Items Table / Cards */}
                 <div className="p-3 sm:p-4">
                   {bulkInLines.length === 0 ? (
                     <div className="p-8 text-center text-xs text-zinc-500 border border-dashed border-zinc-300 rounded-lg">
-                      No delivery items added yet. Use <strong>Pick Items from Inventory</strong> or{' '}
+                      No delivery items added yet. Use <strong>Upload Excel / CSV</strong> or{' '}
                       <strong>Add Blank Row</strong> above.
                     </div>
                   ) : (

@@ -3,8 +3,7 @@ import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   collection,
   onSnapshot,
   doc,
@@ -30,15 +29,18 @@ export const auth = getAuth(app);
 function createFirestoreInstance(): Firestore {
   const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
   const isBrowser = typeof window !== 'undefined';
-  const transportSettings = isBrowser ? { experimentalForceLongPolling: true } : {};
+  const transportSettings = isBrowser
+    ? {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 8 },
+      }
+    : {};
 
   try {
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
         ignoreUndefinedProperties: true,
         ...transportSettings,
       },

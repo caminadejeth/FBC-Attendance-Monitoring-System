@@ -179,9 +179,11 @@ export default function App() {
   const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState(false);
   const [historyScope, setHistoryScope] = useState<'30D' | '90D' | 'ALL'>('30D');
   const [syncNonce, setSyncNonce] = useState(0);
+  const [softSyncNonce, setSoftSyncNonce] = useState(0);
   const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
   const lastUsersSyncedNonceRef = useRef(0);
   const lastRoleSyncedNonceRef = useRef(0);
+  const lastVisibilitySyncRef = useRef(Date.now());
 
   const handleRefreshUsers = async (): Promise<User[]> => {
     const fresh = await refreshCollectionOnce<User>('users');
@@ -196,6 +198,21 @@ export default function App() {
     setSyncNonce((n) => n + 1);
     setTimeout(() => setIsRefreshingCloud(false), 1200);
   };
+
+  // Gently check short-TTL queues when returning to the browser tab (throttled to 60s)
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastVisibilitySyncRef.current >= 60_000) {
+        lastVisibilitySyncRef.current = now;
+        setSoftSyncNonce((n) => n + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, []);
 
   // Check server-side email transport readiness on mount
   useEffect(() => {
@@ -282,9 +299,15 @@ export default function App() {
             constraints: [where('employeeId', '==', currentUser.employeeId)],
             idbKey: `disputes_emp_${currentUser.employeeId}`,
             skipSeedOnEmpty: true,
-            mode: 'realtime',
+            mode: 'ttl',
+            ttlMs: 60_000,
+            forceRefresh: isManualSync,
           }
-        : { mode: 'realtime' }
+        : {
+            mode: 'ttl',
+            ttlMs: 60_000,
+            forceRefresh: isManualSync,
+          }
     );
 
     const unsubCtoReq = isStaffOnly
@@ -298,9 +321,15 @@ export default function App() {
                 constraints: [where('employeeId', '==', currentUser.employeeId)],
                 idbKey: `ctoReq_emp_${currentUser.employeeId}`,
                 skipSeedOnEmpty: true,
-                mode: 'realtime',
+                mode: 'ttl',
+                ttlMs: 60_000,
+                forceRefresh: isManualSync,
               }
-            : { mode: 'realtime' }
+            : {
+                mode: 'ttl',
+                ttlMs: 60_000,
+                forceRefresh: isManualSync,
+              }
         );
 
     const unsubCtoAdj = isStaffOnly
@@ -380,14 +409,26 @@ export default function App() {
       'stockTransfers',
       [],
       setStockTransfers,
-      isAdmin || isWarehouseTab ? { mode: 'realtime' } : { cacheOnly: true }
+      isAdmin || isWarehouseTab
+        ? {
+            mode: 'ttl',
+            ttlMs: 60_000,
+            forceRefresh: isManualSync,
+          }
+        : { cacheOnly: true }
     );
 
     const unsubStoreTickets = subscribeCollection<StoreTicket>(
       'storeTickets',
       [],
       setStoreTickets,
-      isAdmin || isTicketsTab ? { mode: 'realtime' } : { cacheOnly: true }
+      isAdmin || isTicketsTab
+        ? {
+            mode: 'ttl',
+            ttlMs: 60_000,
+            forceRefresh: isManualSync,
+          }
+        : { cacheOnly: true }
     );
 
     const shouldMonitorAlerts = isAdmin || emailDeliveryStatus.configured;
@@ -518,6 +559,7 @@ export default function App() {
     historyScope,
     activeTab,
     syncNonce,
+    softSyncNonce,
     emailDeliveryStatus.configured,
   ]);
 
